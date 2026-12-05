@@ -1,0 +1,146 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Destination {
+  id          String    @id @default(cuid())
+  slug        String    @unique
+  name        String
+  region      String
+  tagline     String
+  description String
+  heroImage   String
+  bestSeason  String
+  featured    Boolean   @default(false)
+  sortOrder   Int       @default(0)
+  packages    Package[]
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+}
+
+model Package {
+  id               String      @id @default(cuid())
+  slug             String      @unique
+  externalId       String?     @unique
+  sourceUrl        String?
+  sourceImageUrl   String?
+  lastSyncedAt     DateTime?
+  title            String
+  subtitle      String
+  category      String
+  planTier         String      @default("Most Popular")
+  exCities         String[]
+  routeLabel       String      @default("")
+  travelWindow     String      @default("")
+  flightInfo       String      @default("")
+  moreCitiesCount  Int         @default(0)
+  hotelTier        String      @default("4 Star Hotels")
+  mealPlan         String?
+  sightseeingTag   String?
+  seatsLeft        Int         @default(20)
+  seatsTotal       Int         @default(40)
+  seatDates        String?
+  badges           String[]
+  hasMultiplePlans Boolean     @default(false)
+  emiAvailable     Boolean     @default(true)
+  durationDays     Int
+  pricePerGuest Int
+  groupType     String
+  rating        Float       @default(4.9)
+  reviewCount   Int         @default(24)
+  featured      Boolean     @default(false)
+  heroImage     String
+  galleryImages String[]
+  highlights       String[]
+  inclusions       String[]
+  itinerary        Json
+  detailData       Json?
+  overview         String
+  destinationId String
+  destination   Destination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+  reviews       Review[]
+  inquiries     Inquiry[]
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([category])
+  @@index([featured])
+  @@index([destinationId])
+}
+
+model Review {
+  id            String   @id @default(cuid())
+  guestName     String
+  guestLocation String
+  rating        Int      @default(5)
+  title         String
+  quote         String
+  travelMonth   String
+  verified      Boolean  @default(true)
+  featured      Boolean  @default(true)
+  packageId     String?
+  package       Package? @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+}
+
+model Inquiry {
+  id              String   @id @default(cuid())
+  referenceCode   String   @unique
+  fullName        String
+  email           String
+  phone           String?
+  packageId       String?
+  package         Package? @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  destinationSlug String?
+  travelDate      String?
+  durationDays    Int?
+  guestsCount     Int      @default(2)
+  budgetTier      String
+  travelStyle     String?
+  notes           String?
+  status          String   @default("NEW")
+  createdAt       DateTime @default(now())
+
+  @@index([email])
+  @@index([status])
+}
+
+model NewsletterSubscriber {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  createdAt DateTime @default(now())
+}
+
+model JournalArticle {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  title       String
+  excerpt     String
+  content     String
+  category    String
+  readTime    String
+  coverImage  String
+  authorName  String
+  authorRole  String
+  publishedAt DateTime @default(now())
+}
+
+model SyncLog {
+  id               String    @id @default(cuid())
+  sourceUrl        String
+  syncScope        String    @default("ALL")
+  packageSlug      String?
+  packageTitle     String?
+  status           String    @default("SUCCESS")
+  packagesFound    Int       @default(0)
+  packagesSynced   Int       @default(0)
+  imagesDownloaded Int       @default(0)
+  message          String?
+  startedAt        DateTime  @default(now())
+  finishedAt       DateTime?
+}

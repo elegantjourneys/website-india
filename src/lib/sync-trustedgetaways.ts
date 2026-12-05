@@ -1,0 +1,1356 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import crypto from "node:crypto";
+import puppeteer from "puppeteer-core";
+import { prisma } from "@/lib/prisma";
+import type {
+  AddonDetail,
+  ConnectingCabDetail,
+  DepartureDateDetail,
+  ExpertDetail,
+  FlightSegmentDetail,
+  HotelDetail,
+  ItineraryDayDetail,
+  PackageDetailData,
+  PickupOptionDetail,
+  PlanDetail,
+  PriceComparisonDetail,
+} from "@/types/package-detail";
+
+const SOURCE_URL =
+  process.env.SYNC_SOURCE_URL ?? "https://trustedgetaways.lovable.app/";
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+].filter((p): p is string => Boolean(p));
+
+interface ExtractedCard {
+  externalId: string;
+  sourceUrl: string;
+  imageUrl: string | null;
+  textLines: string[];
+  rawText: string;
+}
+
+export interface SyncResult {
+  logId: string;
+  syncScope: "ALL" | "PACKAGE";
+  packageSlug?: string | null;
+  packageTitle?: string | null;
+  status: "SUCCESS" | "FAILED";
+  packagesFound: number;
+  packagesSynced: number;
+  imagesDownloaded: number;
+  message: string;
+}
+
+async function resolveBrowserExecutable(): Promise<string> {
+  for (const candidate of CHROME_CANDIDATES) {
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+      // try next browser path
+    }
+  }
+  throw new Error(
+    "Chrome/Edge executable not found. Set CHROME_PATH in .env to your chrome.exe path."
+  );
+}
+
+function slugify(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+}
+
+function normalizeLabel(text: string): string {
+  return text.replace(/Trusted/gi, "Signature");
+}
+
+function inferDestinationMeta(text: string): {
+  slug: string;
+  name: string;
+  region: string;
+  fallbackImage: string;
+} {
+  const lower = text.toLowerCase();
+  if (
+    lower.includes("pattaya") ||
+    lower.includes("bangkok") ||
+    lower.includes("phuket") ||
+    lower.includes("krabi") ||
+    lower.includes("thailand")
+  ) {
+    return {
+      slug: "thailand",
+      name: "Thailand",
+      region: "Southeast Asia",
+      fallbackImage: "/images/dest-thailand.jpg",
+    };
+  }
+  if (lower.includes("japan") || lower.includes("osaka") || lower.includes("tokyo")) {
+    return {
+      slug: "japan",
+      name: "Japan",
+      region: "East Asia",
+      fallbackImage: "/images/dest-japan.jpg",
+    };
+  }
+  if (lower.includes("bali") || lower.includes("kuta") || lower.includes("ubud")) {
+    return {
+      slug: "bali",
+      name: "Bali",
+      region: "Indonesia",
+      fallbackImage: "/images/dest-bali.jpg",
+    };
+  }
+  if (lower.includes("kerala") || lower.includes("munnar") || lower.includes("alleppey")) {
+    return {
+      slug: "kerala-backwaters",
+      name: "Kerala",
+      region: "South India",
+      fallbackImage: "/images/dest-kerala.jpg",
+    };
+  }
+  if (lower.includes("singapore")) {
+    return {
+      slug: "singapore",
+      name: "Singapore",
+      region: "Southeast Asia",
+      fallbackImage: "/images/dest-singapore.jpg",
+    };
+  }
+  if (lower.includes("sri lanka") || lower.includes("kandy") || lower.includes("colombo")) {
+    return {
+      slug: "sri-lanka",
+      name: "Sri Lanka",
+      region: "Indian Ocean",
+      fallbackImage: "/images/dest-srilanka.jpg",
+    };
+  }
+  return {
+    slug: "udaipur-mewar",
+    name: "India Classics",
+    region: "India",
+    fallbackImage: "/images/hero-udaipur.jpg",
+  };
+}
+
+function parseCardDetails(card: ExtractedCard) {
+  const lines = card.textLines.map((l) => l.trim()).filter(Boolean);
+  const full = card.rawText;
+
+  const badges: string[] = [];
+  for (const line of lines) {
+    if (
+      /Available in Combo/i.test(line) ||
+      /Solo Travel Special/i.test(line) ||
+      /Christmas Departure Available/i.test(line) ||
+      /Special December Prices/i.test(line)
+    ) {
+      badges.push(normalizeLabel(line));
+    }
+  }
+
+  const titleLine =
+    lines.find((l) => /\d+N\s+/i.test(l)) ??
+    lines.find((l) => l.includes("|")) ??
+    lines[0] ??
+    `Curated Package ${card.externalId.slice(0, 6)}`;
+
+  const nightsMatch = titleLine.match(/(\d+)\s*N\b/i);
+  const nights = nightsMatch ? Number(nightsMatch[1]) : 5;
+  const durationDays = nights + 1;
+
+  const routeLine =
+    lines.find(
+      (l) =>
+        l !== titleLine &&
+        (l.includes(" + ") || l.includes("→")) &&
+        !l.includes("|")
+    ) ?? "";
+
+  const travelWindow =
+    lines.find((l) =>
+      /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4}/i.test(l)
+    ) ?? "";
+
+  const flightInfo =
+    lines.find((l) => /^From\s+/i.test(l) || /Flight/i.test(l)) ?? "";
+
+  const moreCitiesMatch = full.match(/\+(\d+)\s+more\s+cities/i);
+  const moreCitiesCount = moreCitiesMatch ? Number(moreCitiesMatch[1]) : 0;
+
+  const hotelTier =
+    lines.find((l) => /Star Hotels|★/i.test(l)) ?? "4 Star Hotels";
+
+  const mealPlan = lines.find((l) => /All Meals Included/i.test(l)) ?? null;
+  const sightseeingTag =
+    lines.find((l) =>
+      /Small Group|Private Sightseeing|Solo Travel friendly/i.test(l)
+    ) ?? null;
+
+  const seatsLeftMatch = full.match(/(?:Only\s+)?(\d+)\s+seats?\s+left/i);
+  const seatsTotalMatch = full.match(/(\d+)\s+total/i);
+  const seatsLeft = seatsLeftMatch ? Number(seatsLeftMatch[1]) : 20;
+  const seatsTotal = seatsTotalMatch ? Number(seatsTotalMatch[1]) : 40;
+
+  const seatDatesMatch = full.match(/Seats available on\s*([^\n₹]+)/i);
+  const seatDates = seatDatesMatch ? seatDatesMatch[1].trim() : null;
+
+  const priceMatch = full.match(/₹\s*([\d,]+)/);
+  const pricePerGuest = priceMatch
+    ? Number(priceMatch[1].replace(/,/g, ""))
+    : 50000;
+
+  const hasMultiplePlans =
+    badges.some((b) => /Available in/i.test(b)) || /View Plans/i.test(full);
+
+  const planMatch = full.match(
+    /(?:Trusted|Signature|Curated)\s+(Combo|Saver|Popular|Premium)/i
+  );
+  let planTier = "Most Popular";
+  if (planMatch) {
+    const kind = planMatch[1].toLowerCase();
+    if (kind === "combo") planTier = "Signature Combo";
+    else if (kind === "saver") planTier = "Signature Saver";
+    else if (kind === "popular") planTier = "Most Popular";
+    else if (kind === "premium") planTier = "Grand Luxury";
+  } else if (pricePerGuest >= 90000) {
+    planTier = "Grand Luxury";
+  } else if (pricePerGuest <= 48000) {
+    planTier = "Signature Saver";
+  }
+
+  const exCities: string[] = [];
+  if (/Ex\s*-\s*DEL|Delhi/i.test(full)) exCities.push("Ex-DEL");
+  if (/Ex\s*-\s*BOM|Mumbai/i.test(full)) exCities.push("Ex-BOM");
+  if (/Ex\s*-\s*BLR|Bangalore|Bengaluru/i.test(full)) exCities.push("Ex-BLR");
+  if (exCities.length === 0) exCities.push("Ex-DEL");
+
+  const destMeta = inferDestinationMeta(`${titleLine} ${routeLine}`);
+  const category =
+    destMeta.slug === "japan" || destMeta.slug === "singapore"
+      ? "Cultural Immersion"
+      : destMeta.slug === "sri-lanka"
+      ? "Heritage & Palaces"
+      : "Wellness & Backwaters";
+
+  const cleanTitle = normalizeLabel(titleLine);
+  const slug = slugify(`${cleanTitle}-${card.externalId.slice(0, 6)}`);
+
+  return {
+    externalId: card.externalId,
+    sourceUrl: card.sourceUrl,
+    slug,
+    title: cleanTitle,
+    subtitle: `${routeLine || destMeta.name} · ${travelWindow || `${nights} Nights`}`,
+    category,
+    planTier,
+    exCities,
+    routeLabel: routeLine || destMeta.name,
+    travelWindow,
+    flightInfo,
+    moreCitiesCount,
+    hotelTier,
+    mealPlan,
+    sightseeingTag,
+    seatsLeft,
+    seatsTotal,
+    seatDates,
+    badges,
+    hasMultiplePlans,
+    emiAvailable: /EMI available/i.test(full) || !hasMultiplePlans,
+    durationDays,
+    pricePerGuest,
+    groupType: sightseeingTag ?? "Small Group of 10 people",
+    destMeta,
+  };
+}
+
+async function downloadImageToPublic(
+  imageUrl: string,
+  slugPrefix: string,
+  cache: Map<string, string>
+): Promise<{ path: string | null; newlyDownloaded: boolean }> {
+  if (!imageUrl) return { path: null, newlyDownloaded: false };
+  if (cache.has(imageUrl)) {
+    return { path: cache.get(imageUrl) ?? null, newlyDownloaded: false };
+  }
+
+  const targetDir = path.join(process.cwd(), "public", "images", "synced");
+  await fs.mkdir(targetDir, { recursive: true });
+
+  if (imageUrl.startsWith("data:image/")) {
+    const match = imageUrl.match(/^data:image\/(\w+);base64,(.+)$/);
+    if (!match) return { path: null, newlyDownloaded: false };
+    const ext = match[1] === "jpeg" ? "jpg" : match[1];
+    const filename = `${slugPrefix}.${ext}`;
+    await fs.writeFile(
+      path.join(targetDir, filename),
+      Buffer.from(match[2], "base64")
+    );
+    const publicPath = `/images/synced/${filename}`;
+    cache.set(imageUrl, publicPath);
+    return { path: publicPath, newlyDownloaded: true };
+  }
+
+  try {
+    const resolvedUrl = imageUrl.startsWith("/")
+      ? new URL(imageUrl, SOURCE_URL).toString()
+      : imageUrl;
+    const res = await fetch(resolvedUrl, {
+      headers: { "User-Agent": "Mozilla/5.0 ElegantJourneysSync/1.0" },
+    });
+    if (!res.ok) return { path: null, newlyDownloaded: false };
+    const contentType = res.headers.get("content-type") ?? "";
+    let ext = "jpg";
+    if (contentType.includes("webp")) ext = "webp";
+    else if (contentType.includes("png")) ext = "png";
+    else if (resolvedUrl.toLowerCase().includes(".webp")) ext = "webp";
+    else if (resolvedUrl.toLowerCase().includes(".png")) ext = "png";
+
+    const hash = crypto
+      .createHash("sha1")
+      .update(resolvedUrl)
+      .digest("hex")
+      .slice(0, 8);
+    const filename = `${slugPrefix.slice(0, 46)}-${hash}.${ext}`;
+    const bytes = Buffer.from(await res.arrayBuffer());
+    await fs.writeFile(path.join(targetDir, filename), bytes);
+    const publicPath = `/images/synced/${filename}`;
+    cache.set(imageUrl, publicPath);
+    return { path: publicPath, newlyDownloaded: true };
+  } catch {
+    return { path: null, newlyDownloaded: false };
+  }
+}
+
+function extractTextItem(value: unknown): string {
+  if (typeof value === "string") return normalizeLabel(value.trim());
+  if (typeof value === "number" || typeof value === "boolean") {
+    return String(value);
+  }
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const candidate =
+      obj.label ?? obj.title ?? obj.name ?? obj.text ?? obj.description ?? "";
+    if (typeof candidate === "string") {
+      return normalizeLabel(candidate.trim());
+    }
+  }
+  return "";
+}
+
+function mapTextArray(arr: unknown): string[] {
+  if (!Array.isArray(arr)) return [];
+  return arr.map(extractTextItem).filter(Boolean);
+}
+
+async function fetchRestJson<T>(
+  restBase: string,
+  apiKey: string,
+  tableQuery: string
+): Promise<T[]> {
+  try {
+    const res = await fetch(`${restBase}/${tableQuery}`, {
+      headers: {
+        apikey: apiKey,
+        Authorization: `Bearer ${apiKey}`,
+        Accept: "application/json",
+      },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data) ? (data as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapExpertKey(destinationName: string): string {
+  const lower = destinationName.toLowerCase();
+  if (lower.includes("sri")) return "srilanka";
+  if (lower.includes("japan")) return "japan";
+  if (lower.includes("bali")) return "bali";
+  if (lower.includes("kerala")) return "kerala";
+  if (lower.includes("singapore")) return "singapore";
+  if (lower.includes("phuket") || lower.includes("krabi") || lower.includes("pattaya") || lower.includes("thailand")) {
+    return "thailand";
+  }
+  return "thailand";
+}
+
+async function mapHotelArray(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  rawHotels: any[],
+  slugPrefix: string,
+  fallbackImg: string,
+  imageCache: Map<string, string>
+): Promise<{ hotels: HotelDetail[]; downloadedCount: number }> {
+  let downloadedCount = 0;
+  const hotels: HotelDetail[] = [];
+
+  for (let i = 0; i < rawHotels.length; i++) {
+    const h = rawHotels[i];
+    if (!h) continue;
+    let imgPath = fallbackImg;
+    if (h.image) {
+      const dl = await downloadImageToPublic(
+        String(h.image),
+        `${slugPrefix}-hotel-${i + 1}`,
+        imageCache
+      );
+      if (dl.path) imgPath = dl.path;
+      if (dl.newlyDownloaded) downloadedCount += 1;
+    }
+
+    hotels.push({
+      location: String(h.location ?? ""),
+      nights: Number(h.nights ?? 1),
+      name: String(h.name ?? ""),
+      star: Number(h.star ?? 4),
+      roomType: String(h.roomType ?? "Deluxe Room"),
+      meal: String(h.meal ?? "Bed & Breakfast"),
+      image: imgPath,
+      url: h.url ? String(h.url) : null,
+    });
+  }
+
+  return { hotels, downloadedCount };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function buildCabHubMap(allCabPrices: any[]): Map<string, ConnectingCabDetail[]> {
+  const cabsByHub = new Map<string, ConnectingCabDetail[]>();
+  for (const cab of allCabPrices) {
+    const hub = String(cab?.hub ?? "").trim().toUpperCase();
+    if (!hub) continue;
+    const list = cabsByHub.get(hub) ?? [];
+    list.push({
+      city: String(cab.city ?? ""),
+      cityKey: String(cab.city_key ?? ""),
+      hub,
+      hubAirport: String(cab.hub_airport ?? `${hub} Airport`),
+      oneWayHatchback: Number(cab.one_way_hatchback ?? 0),
+      oneWaySedan: Number(cab.one_way_sedan ?? 0),
+      oneWayXl: Number(cab.one_way_xl ?? 0),
+      bothWaysHatchback: Number(cab.both_ways_hatchback ?? 0),
+      bothWaysSedan: Number(cab.both_ways_sedan ?? 0),
+      bothWaysXl: Number(cab.both_ways_xl ?? 0),
+      bothWaysSedanSingle:
+        cab.both_ways_sedan_single !== null &&
+        cab.both_ways_sedan_single !== undefined
+          ? Number(cab.both_ways_sedan_single)
+          : null,
+      bothWaysXlSingle:
+        cab.both_ways_xl_single !== null && cab.both_ways_xl_single !== undefined
+          ? Number(cab.both_ways_xl_single)
+          : null,
+    });
+    cabsByHub.set(hub, list);
+  }
+  return cabsByHub;
+}
+
+async function captureSourceSession(
+  targetUrl: string,
+  collectCards: boolean
+): Promise<{
+  restBase: string | null;
+  restApiKey: string | null;
+  cards: ExtractedCard[];
+}> {
+  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
+  try {
+    const executablePath = await resolveBrowserExecutable();
+    browser = await puppeteer.launch({
+      executablePath,
+      headless: true,
+      args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    });
+
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1440, height: 960 });
+
+    let restBase: string | null = null;
+    let restApiKey: string | null = null;
+
+    page.on("request", (req) => {
+      const url = req.url();
+      if (url.includes("/rest/v1/") && !restApiKey) {
+        const headers = req.headers();
+        const key = headers["apikey"] || headers["Apikey"];
+        if (key) {
+          restApiKey = key;
+          restBase = url.split("/rest/v1/")[0] + "/rest/v1";
+        }
+      }
+    });
+
+    await page.goto(targetUrl, { waitUntil: "networkidle2", timeout: 45000 });
+
+    if (!collectCards) {
+      await new Promise((r) => setTimeout(r, 800));
+      return { restBase, restApiKey, cards: [] };
+    }
+
+    await page.waitForSelector('a[href*="/departure/"]', { timeout: 25000 });
+
+    await page.evaluate(async () => {
+      window.scrollTo(0, document.body.scrollHeight / 2);
+      await new Promise((r) => setTimeout(r, 700));
+      window.scrollTo(0, document.body.scrollHeight);
+      await new Promise((r) => setTimeout(r, 700));
+    });
+
+    const cards = await page.evaluate(() => {
+      const anchors = Array.from(
+        document.querySelectorAll<HTMLAnchorElement>('a[href*="/departure/"]')
+      );
+      const seen = new Set<string>();
+      const results: ExtractedCard[] = [];
+
+      for (const anchor of anchors) {
+        const href = anchor.getAttribute("href") ?? "";
+        const idMatch = href.match(/\/departure\/([a-zA-Z0-9-]+)/);
+        if (!idMatch) continue;
+        const externalId = idMatch[1];
+        if (seen.has(externalId)) continue;
+        seen.add(externalId);
+
+        const cardRoot =
+          anchor.closest("article, div[class*='card'], div[class*='rounded']") ??
+          anchor;
+        const img =
+          anchor.querySelector("img") ?? cardRoot.querySelector("img");
+        const imageUrl = img?.currentSrc || img?.getAttribute("src") || null;
+
+        const rawText = (cardRoot.textContent ?? anchor.textContent ?? "").trim();
+        const innerText =
+          (cardRoot as HTMLElement).innerText ?? anchor.innerText ?? rawText;
+        const textLines = innerText
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+        results.push({
+          externalId,
+          sourceUrl: new URL(href, window.location.origin).toString(),
+          imageUrl,
+          textLines,
+          rawText: innerText,
+        });
+      }
+
+      return results;
+    });
+
+    return { restBase, restApiKey, cards };
+  } finally {
+    if (browser) {
+      await browser.close().catch(() => {});
+    }
+  }
+}
+
+async function buildPackageDetailData(params: {
+  depId: string;
+  slug: string;
+  title: string;
+  durationDays: number;
+  pricePerGuest: number;
+  localHeroImage: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  remotePkg: any;
+  restBase: string;
+  restApiKey: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  expertsByKey: Map<string, any>;
+  cabsByHub: Map<string, ConnectingCabDetail[]>;
+  imageCache: Map<string, string>;
+}): Promise<{ detailData: PackageDetailData; downloadedCount: number }> {
+  const {
+    depId,
+    slug,
+    title,
+    durationDays,
+    pricePerGuest,
+    localHeroImage,
+    remotePkg,
+    restBase,
+    restApiKey,
+    expertsByKey,
+    cabsByHub,
+    imageCache,
+  } = params;
+
+  let downloadedCount = 0;
+
+  const [
+    rawFlights,
+    rawDates,
+    rawPax,
+    rawPlans,
+    rawPlanPricing,
+    rawPickups,
+    rawAddons,
+    rawComparison,
+  ] = await Promise.all([
+    fetchRestJson<Record<string, unknown>>(
+      restBase,
+      restApiKey,
+      `flight_segments?select=*&fixed_departure_id=eq.${depId}&is_active=eq.true&order=leg_order.asc`
+    ),
+    fetchRestJson<Record<string, unknown>>(
+      restBase,
+      restApiKey,
+      `departure_dates?select=*&fixed_departure_id=eq.${depId}&order=departure_date.asc`
+    ),
+    fetchRestJson<Record<string, unknown>>(
+      restBase,
+      restApiKey,
+      `pax_pricing?select=*&fixed_departure_id=eq.${depId}`
+    ),
+    fetchRestJson<Record<string, unknown>>(
+      restBase,
+      restApiKey,
+      `fd_plans?select=*&fixed_departure_id=eq.${depId}&is_active=eq.true&order=display_order.asc`
+    ),
+    fetchRestJson<Record<string, unknown>>(
+      restBase,
+      restApiKey,
+      `fd_plan_pricing?select=*&fixed_departure_id=eq.${depId}`
+    ),
+    fetchRestJson<Record<string, unknown>>(
+      restBase,
+      restApiKey,
+      `pickup_options?select=*&fixed_departure_id=eq.${depId}&order=display_order.asc`
+    ),
+    fetchRestJson<Record<string, unknown>>(
+      restBase,
+      restApiKey,
+      `package_addons?select=*&fixed_departure_id=eq.${depId}&is_active=eq.true&order=display_order.asc`
+    ),
+    fetchRestJson<Record<string, unknown>>(
+      restBase,
+      restApiKey,
+      `departure_price_comparison?select=*&departure_id=eq.${depId}&limit=1`
+    ),
+  ]);
+
+  const flightSegments: FlightSegmentDetail[] = [];
+  for (const f of rawFlights) {
+    const flightNoStr = String(f.flight_no ?? "");
+    const airlineStr = String(f.airline ?? "");
+    const codeMatch = flightNoStr.trim().match(/^([A-Z0-9]{2})\b/i);
+    const inferredByName = airlineStr.toLowerCase().includes("indigo")
+      ? "6E"
+      : airlineStr.toLowerCase().includes("air india")
+      ? "AI"
+      : airlineStr.toLowerCase().includes("akasa")
+      ? "QP"
+      : airlineStr.toLowerCase().includes("singapore")
+      ? "SQ"
+      : airlineStr.toLowerCase().includes("malaysia")
+      ? "MH"
+      : airlineStr.toLowerCase().includes("vietjet")
+      ? "VJ"
+      : airlineStr.toLowerCase().includes("srilankan")
+      ? "UL"
+      : "";
+    const airlineCode = (codeMatch?.[1] || inferredByName).toUpperCase();
+    let airlineLogo: string | null = null;
+    if (airlineCode) {
+      const logoRes = await downloadImageToPublic(
+        `https://pics.avs.io/120/48/${airlineCode}.png`,
+        `airline-${airlineCode.toLowerCase()}`,
+        imageCache
+      );
+      if (logoRes.path) airlineLogo = logoRes.path;
+      if (logoRes.newlyDownloaded) downloadedCount += 1;
+    }
+
+    flightSegments.push({
+      direction: f.direction === "return" ? "return" : "onward",
+      legOrder: Number(f.leg_order ?? 1),
+      airline: airlineStr,
+      flightNo: flightNoStr,
+      fromLabel: String(f.from_label ?? ""),
+      toLabel: String(f.to_label ?? ""),
+      timeLabel: String(f.time_label ?? ""),
+      depTime: String(f.dep_time ?? ""),
+      depTz: String(f.dep_tz ?? ""),
+      arrTime: String(f.arr_time ?? ""),
+      arrTz: String(f.arr_tz ?? ""),
+      note: f.note ? String(f.note) : null,
+      legOffsetDays: Number(f.leg_offset_days ?? 0),
+      airlineCode,
+      airlineLogo,
+    });
+  }
+
+  const paxByDate = new Map<string, Record<string, number>>();
+  for (const px of rawPax) {
+    const d = String(px.applies_on_date ?? "default");
+    const existing = paxByDate.get(d) ?? {};
+    existing[String(px.pax_type)] = Number(px.price_per_person ?? 0);
+    paxByDate.set(d, existing);
+  }
+
+  const departureDates: DepartureDateDetail[] = rawDates.map((d) => {
+    const dateStr = String(d.departure_date ?? "");
+    return {
+      date: dateStr,
+      status: String(d.status ?? "open"),
+      seatsLeft: Number(d.seats_left ?? 0),
+      totalSeats: Number(d.total_seats ?? 0),
+      pricePerPerson: Number(d.price_per_person ?? pricePerGuest),
+      paxPricing: paxByDate.get(dateStr) ?? paxByDate.get("default") ?? {},
+    };
+  });
+
+  const baseHotelsRaw = Array.isArray(remotePkg.hotels_meal_plan)
+    ? remotePkg.hotels_meal_plan
+    : [];
+  const baseHotelRes = await mapHotelArray(
+    baseHotelsRaw,
+    slug,
+    localHeroImage,
+    imageCache
+  );
+  downloadedCount += baseHotelRes.downloadedCount;
+
+  const planDeltaIndex = new Map<
+    string,
+    Record<string, Record<string, number>>
+  >();
+  for (const pp of rawPlanPricing) {
+    const pCode = String(pp.plan_code ?? "");
+    const dStr = String(pp.applies_on_date ?? "default");
+    const paxType = String(pp.pax_type ?? "adult_2");
+    const delta = Number(pp.price_delta ?? 0);
+    const byDate = planDeltaIndex.get(pCode) ?? {};
+    const byPax = byDate[dStr] ?? {};
+    byPax[paxType] = delta;
+    byDate[dStr] = byPax;
+    planDeltaIndex.set(pCode, byDate);
+  }
+
+  const plans: PlanDetail[] = [];
+  for (const p of rawPlans) {
+    const code = String(p.plan_code ?? "");
+    const planHotelsRaw = Array.isArray(p.hotels) ? p.hotels : null;
+    let planHotels: HotelDetail[] | null = null;
+    if (planHotelsRaw) {
+      const ph = await mapHotelArray(
+        planHotelsRaw,
+        `${slug}-${code}`,
+        localHeroImage,
+        imageCache
+      );
+      planHotels = ph.hotels;
+      downloadedCount += ph.downloadedCount;
+    }
+
+    const priceDeltaByDate = planDeltaIndex.get(code) ?? {};
+    const firstDateKey = Object.keys(priceDeltaByDate)[0];
+    const defaultDelta =
+      firstDateKey && priceDeltaByDate[firstDateKey]
+        ? priceDeltaByDate[firstDateKey].adult_2 ??
+          priceDeltaByDate[firstDateKey].adult_1 ??
+          0
+        : 0;
+
+    const rawCompare =
+      (p.extra_compare_rows as Record<string, unknown>) ?? {};
+    const compareRows: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawCompare)) {
+      compareRows[k] = normalizeLabel(String(v ?? ""));
+    }
+
+    plans.push({
+      code,
+      name: normalizeLabel(String(p.label ?? code)),
+      tagline: normalizeLabel(String(p.tagline ?? "")),
+      badge: p.badge ? normalizeLabel(String(p.badge)) : null,
+      isDefault: Boolean(p.is_default),
+      includesFlights: Boolean(p.includes_flights),
+      includesStay: Boolean(p.includes_stay),
+      sightseeing: mapTextArray(p.sightseeing),
+      extras: mapTextArray(p.extras),
+      compareRows,
+      inclusions: mapTextArray(p.inclusions),
+      exclusions: mapTextArray(p.exclusions),
+      hotels: planHotels,
+      itinerary: Array.isArray(p.itinerary)
+        ? (p.itinerary as ItineraryDayDetail[])
+        : null,
+      priceDeltaByDate,
+      defaultDelta,
+    });
+  }
+
+  const pickupOptions: PickupOptionDetail[] = rawPickups.map((pu) => ({
+    cityCode: String(pu.city_code ?? ""),
+    cityLabel: String(pu.city_label ?? ""),
+    addOnPrice: Number(pu.add_on_price ?? 0),
+    isDefault: Boolean(pu.is_default),
+    note: pu.note ? String(pu.note) : null,
+    transferType: pu.transfer_type ? String(pu.transfer_type) : null,
+    airline: pu.airline ? String(pu.airline) : null,
+    onwardFlightNo: pu.onward_flight_no ? String(pu.onward_flight_no) : null,
+    onwardDep: pu.onward_dep ? String(pu.onward_dep) : null,
+    onwardArr: pu.onward_arr ? String(pu.onward_arr) : null,
+    returnFlightNo: pu.return_flight_no ? String(pu.return_flight_no) : null,
+    returnDep: pu.return_dep ? String(pu.return_dep) : null,
+    returnArr: pu.return_arr ? String(pu.return_arr) : null,
+    addOnPriceRules: Array.isArray(pu.add_on_price_rules)
+      ? pu.add_on_price_rules.map((r: Record<string, unknown>) => ({
+          from: String(r.from ?? ""),
+          price: Number(r.price ?? 0),
+        }))
+      : null,
+  }));
+
+  const cabHub = remotePkg.connecting_cab_hub
+    ? String(remotePkg.connecting_cab_hub).trim().toUpperCase()
+    : null;
+  const connectingCabs = cabHub ? cabsByHub.get(cabHub) ?? [] : [];
+
+  const addons: AddonDetail[] = rawAddons.map((a) => ({
+    code: String(a.addon_code ?? ""),
+    title: String(a.title ?? ""),
+    pricePerPerson: Number(a.price_per_person ?? 0),
+    inclusions: mapTextArray(a.inclusions),
+    subtitle: a.subtitle ? String(a.subtitle) : null,
+    type: String(a.type ?? "paid_addon"),
+  }));
+
+  const comp = rawComparison[0];
+  const priceComparison: PriceComparisonDetail | null = comp
+    ? {
+        flightsMarketPrice: Number(comp.flights_market_price ?? 0),
+        hotelsMarketPrice: Number(comp.hotels_market_price ?? 0),
+        sightseeingMarketPrice: Number(comp.sightseeing_market_price ?? 0),
+        totalMarketPrice: Number(comp.total_market_price ?? 0),
+        packagePrice: Number(comp.package_price ?? 0),
+        totalSavings: Number(comp.total_savings ?? 0),
+        savingsPercent: Number(comp.savings_percent ?? 0),
+      }
+    : null;
+
+  const expertKey = mapExpertKey(`${remotePkg.destination ?? ""} ${title}`);
+  const rawExp = expertsByKey.get(expertKey);
+  let expert: ExpertDetail | null = null;
+  if (rawExp) {
+    let expImg = localHeroImage;
+    if (rawExp.image_url) {
+      const dl = await downloadImageToPublic(
+        String(rawExp.image_url),
+        `expert-${expertKey}`,
+        imageCache
+      );
+      if (dl.path) expImg = dl.path;
+      if (dl.newlyDownloaded) downloadedCount += 1;
+    }
+    expert = {
+      name: String(rawExp.name ?? "Travel Specialist"),
+      roleTitle: String(rawExp.role_title ?? "Destination Expert"),
+      phone: String(rawExp.phone ?? ""),
+      email: "concierge@elegantjourneys.travel",
+      image: expImg,
+    };
+  }
+
+  const itineraryDays: ItineraryDayDetail[] = Array.isArray(remotePkg.itinerary)
+    ? remotePkg.itinerary.map((d: Record<string, unknown>) => ({
+        day: Number(d.day ?? 1),
+        title: String(d.title ?? ""),
+        activities: mapTextArray(d.activities),
+      }))
+    : [];
+
+  const detailData: PackageDetailData = {
+    fdCode: remotePkg.fd_code ? String(remotePkg.fd_code) : undefined,
+    heroTitle: remotePkg.hero_title
+      ? normalizeLabel(String(remotePkg.hero_title))
+      : title,
+    heroDurationLine: remotePkg.hero_duration_line
+      ? String(remotePkg.hero_duration_line)
+      : `${durationDays - 1} Nights / ${durationDays} Days`,
+    heroHighlights: Array.isArray(remotePkg.hero_highlights)
+      ? remotePkg.hero_highlights.map((hh: Record<string, unknown>) => ({
+          icon: String(hh.icon ?? "check"),
+          label: String(hh.label ?? ""),
+        }))
+      : [],
+    nights: Number(remotePkg.nights ?? Math.max(1, durationDays - 1)),
+    whyFlights:
+      remotePkg.why_notes &&
+      Array.isArray((remotePkg.why_notes as Record<string, unknown>).flights)
+        ? (
+            (remotePkg.why_notes as Record<string, unknown>).flights as Record<
+              string,
+              unknown
+            >[]
+          ).map((wf) => ({
+            icon: String(wf.icon ?? "check"),
+            text: String(wf.text ?? ""),
+          }))
+        : [],
+    minPax: Number(remotePkg.min_pax ?? 2),
+    childWbLabel: remotePkg.child_wb_age_label
+      ? String(remotePkg.child_wb_age_label)
+      : "Up to 9 Years",
+    childWobLabel: remotePkg.child_wob_age_label
+      ? String(remotePkg.child_wob_age_label)
+      : "Up to 9 Years",
+    plans,
+    flightSegments,
+    hotels: baseHotelRes.hotels,
+    departureDates,
+    pickupOptions,
+    connectingCabHub: cabHub,
+    connectingCabs,
+    addons,
+    sightseeingList: mapTextArray(remotePkg.sightseeing_list),
+    inclusions: mapTextArray(remotePkg.inclusions_list),
+    exclusions: mapTextArray(remotePkg.exclusions_list),
+    priceComparison,
+    expert,
+    itineraryDays,
+  };
+
+  return { detailData, downloadedCount };
+}
+
+export async function syncTrustedGetaways(): Promise<SyncResult> {
+  const log = await prisma.syncLog.create({
+    data: {
+      sourceUrl: SOURCE_URL,
+      syncScope: "ALL",
+      status: "RUNNING",
+    },
+  });
+
+  try {
+    const { restBase, restApiKey, cards } = await captureSourceSession(
+      SOURCE_URL,
+      true
+    );
+
+    // Fetch bulk REST datasets when restBase & restApiKey were captured
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const remoteById = new Map<string, any>();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const expertsByKey = new Map<string, any>();
+    let cabsByHub = new Map<string, ConnectingCabDetail[]>();
+
+    if (restBase && restApiKey) {
+      const [allDeps, allExperts, allCabPrices] = await Promise.all([
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        fetchRestJson<any>(restBase, restApiKey, "fixed_departures?select=*"),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        fetchRestJson<any>(restBase, restApiKey, "destination_experts?select=*"),
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        fetchRestJson<any>(
+          restBase,
+          restApiKey,
+          "connecting_cab_prices?select=*&is_active=eq.true&order=display_order.asc"
+        ),
+      ]);
+      for (const row of allDeps) {
+        if (row?.id) remoteById.set(String(row.id), row);
+      }
+      for (const exp of allExperts) {
+        if (exp?.expert_key) expertsByKey.set(String(exp.expert_key), exp);
+      }
+      cabsByHub = buildCabHubMap(allCabPrices);
+    }
+
+    const imageCache = new Map<string, string>();
+    const syncedExternalIds: string[] = [];
+    let packagesSynced = 0;
+    let imagesDownloaded = 0;
+
+    for (const card of cards) {
+      const parsed = parseCardDetails(card);
+
+      const destination = await prisma.destination.upsert({
+        where: { slug: parsed.destMeta.slug },
+        update: {},
+        create: {
+          slug: parsed.destMeta.slug,
+          name: parsed.destMeta.name,
+          region: parsed.destMeta.region,
+          tagline: `Curated departures & boutique stays across ${parsed.destMeta.name}.`,
+          description: `Explore vetted luxury packages and confirmed flights to ${parsed.destMeta.name}.`,
+          heroImage: parsed.destMeta.fallbackImage,
+          bestSeason: parsed.travelWindow || "Year-round",
+          featured: true,
+          sortOrder: 10,
+        },
+      });
+
+      let localHeroImage = parsed.destMeta.fallbackImage;
+      if (card.imageUrl) {
+        const dl = await downloadImageToPublic(
+          card.imageUrl,
+          parsed.slug,
+          imageCache
+        );
+        if (dl.path) localHeroImage = dl.path;
+        if (dl.newlyDownloaded) imagesDownloaded += 1;
+      }
+
+      // Build rich PackageDetailData from REST tables if available
+      let detailData: PackageDetailData | null = null;
+      const remotePkg = remoteById.get(parsed.externalId);
+
+      if (restBase && restApiKey && remotePkg) {
+        const built = await buildPackageDetailData({
+          depId: parsed.externalId,
+          slug: parsed.slug,
+          title: parsed.title,
+          durationDays: parsed.durationDays,
+          pricePerGuest: parsed.pricePerGuest,
+          localHeroImage,
+          remotePkg,
+          restBase,
+          restApiKey,
+          expertsByKey,
+          cabsByHub,
+          imageCache,
+        });
+        detailData = built.detailData;
+        imagesDownloaded += built.downloadedCount;
+      }
+
+      const simpleItinerary =
+        detailData && detailData.itineraryDays.length > 0
+          ? detailData.itineraryDays.map((d) => ({
+              day: d.day,
+              title: d.title,
+              location: parsed.routeLabel.split("+")[0]?.trim() || parsed.destMeta.name,
+              description: d.activities.join(" "),
+              stay: parsed.hotelTier,
+            }))
+          : parsed.routeLabel
+              .split(/\s*[+→]\s*/)
+              .filter(Boolean)
+              .map((stop, idx) => ({
+                day: idx + 1,
+                title: `Curated Discovery in ${stop}`,
+                location: stop,
+                description: `Guided experiences, hotel stay, and private transfers in ${stop}.`,
+                stay: parsed.hotelTier,
+              }));
+
+      const pkgPayload = {
+        slug: parsed.slug,
+        externalId: parsed.externalId,
+        sourceUrl: parsed.sourceUrl,
+        sourceImageUrl: card.imageUrl,
+        lastSyncedAt: new Date(),
+        title: parsed.title,
+        subtitle: parsed.subtitle,
+        category: parsed.category,
+        planTier: parsed.planTier,
+        exCities: parsed.exCities,
+        routeLabel: parsed.routeLabel,
+        travelWindow: parsed.travelWindow,
+        flightInfo: parsed.flightInfo,
+        moreCitiesCount: parsed.moreCitiesCount,
+        hotelTier: parsed.hotelTier,
+        mealPlan: parsed.mealPlan,
+        sightseeingTag: parsed.sightseeingTag,
+        seatsLeft: parsed.seatsLeft,
+        seatsTotal: parsed.seatsTotal,
+        seatDates: parsed.seatDates,
+        badges: parsed.badges,
+        hasMultiplePlans: parsed.hasMultiplePlans,
+        emiAvailable: parsed.emiAvailable,
+        durationDays: parsed.durationDays,
+        pricePerGuest: parsed.pricePerGuest,
+        groupType: parsed.groupType,
+        featured: true,
+        heroImage: localHeroImage,
+        galleryImages: [localHeroImage],
+        highlights:
+          detailData && detailData.sightseeingList.length > 0
+            ? detailData.sightseeingList.slice(0, 6)
+            : [
+                parsed.flightInfo || "Confirmed return flights",
+                parsed.hotelTier,
+                parsed.sightseeingTag || "Curated sightseeing",
+                parsed.travelWindow || "Flexible seasonal departures",
+              ],
+        inclusions:
+          detailData && detailData.inclusions.length > 0
+            ? detailData.inclusions
+            : [
+                parsed.flightInfo || "Round-trip airfare",
+                parsed.hotelTier,
+                parsed.mealPlan || "Daily gourmet breakfast",
+                "Airport transfers & concierge assistance",
+              ],
+        itinerary: simpleItinerary as unknown as object[],
+        detailData: (detailData ?? null) as unknown as object,
+        overview: `${parsed.title} featuring ${parsed.routeLabel} (${parsed.travelWindow}). ${parsed.flightInfo}.`,
+        destinationId: destination.id,
+      };
+
+      const existing = await prisma.package.findFirst({
+        where: {
+          OR: [{ externalId: parsed.externalId }, { slug: parsed.slug }],
+        },
+        select: { id: true },
+      });
+
+      if (existing) {
+        await prisma.package.update({
+          where: { id: existing.id },
+          data: pkgPayload,
+        });
+      } else {
+        await prisma.package.create({ data: pkgPayload });
+      }
+      packagesSynced += 1;
+      syncedExternalIds.push(parsed.externalId);
+    }
+
+    if (syncedExternalIds.length > 0) {
+      await prisma.package.deleteMany({
+        where: {
+          OR: [
+            { externalId: null },
+            { externalId: { notIn: syncedExternalIds } },
+          ],
+        },
+      });
+    }
+
+    const message = `Synced ${packagesSynced} packages (with full plans, flights, hotels & itineraries) and downloaded ${imagesDownloaded} images from ${SOURCE_URL}`;
+    await prisma.syncLog.update({
+      where: { id: log.id },
+      data: {
+        status: "SUCCESS",
+        packagesFound: cards.length,
+        packagesSynced,
+        imagesDownloaded,
+        message,
+        finishedAt: new Date(),
+      },
+    });
+
+    return {
+      logId: log.id,
+      syncScope: "ALL",
+      status: "SUCCESS",
+      packagesFound: cards.length,
+      packagesSynced,
+      imagesDownloaded,
+      message,
+    };
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Unknown sync error";
+    await prisma.syncLog.update({
+      where: { id: log.id },
+      data: {
+        status: "FAILED",
+        message,
+        finishedAt: new Date(),
+      },
+    });
+    throw error;
+  }
+}
+
+export async function syncSinglePackage(identifier: string): Promise<SyncResult> {
+  const pkg = await prisma.package.findFirst({
+    where: {
+      OR: [
+        { slug: identifier },
+        { externalId: identifier },
+        { id: identifier },
+      ],
+    },
+    select: {
+      id: true,
+      slug: true,
+      externalId: true,
+      sourceUrl: true,
+      sourceImageUrl: true,
+      title: true,
+      routeLabel: true,
+      hotelTier: true,
+      durationDays: true,
+      pricePerGuest: true,
+      heroImage: true,
+      highlights: true,
+      inclusions: true,
+    },
+  });
+
+  if (!pkg || !pkg.externalId) {
+    throw new Error(
+      "Package not found or missing external departure ID for detail sync."
+    );
+  }
+
+  const targetUrl =
+    pkg.sourceUrl || `${SOURCE_URL.replace(/\/$/, "")}/departure/${pkg.externalId}`;
+
+  const log = await prisma.syncLog.create({
+    data: {
+      sourceUrl: targetUrl,
+      syncScope: "PACKAGE",
+      packageSlug: pkg.slug,
+      packageTitle: pkg.title,
+      status: "RUNNING",
+    },
+  });
+
+  try {
+    const { restBase, restApiKey } = await captureSourceSession(targetUrl, false);
+    if (!restBase || !restApiKey) {
+      throw new Error("Could not resolve source REST API credentials.");
+    }
+
+    const [remoteRows, allExperts, allCabPrices] = await Promise.all([
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      fetchRestJson<any>(
+        restBase,
+        restApiKey,
+        `fixed_departures?select=*&id=eq.${pkg.externalId}&limit=1`
+      ),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      fetchRestJson<any>(restBase, restApiKey, "destination_experts?select=*"),
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      fetchRestJson<any>(
+        restBase,
+        restApiKey,
+        "connecting_cab_prices?select=*&is_active=eq.true&order=display_order.asc"
+      ),
+    ]);
+
+    const remotePkg = remoteRows[0];
+    if (!remotePkg) {
+      throw new Error(`Remote departure ${pkg.externalId} was not found.`);
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const expertsByKey = new Map<string, any>();
+    for (const exp of allExperts) {
+      if (exp?.expert_key) expertsByKey.set(String(exp.expert_key), exp);
+    }
+    const cabsByHub = buildCabHubMap(allCabPrices);
+
+    const imageCache = new Map<string, string>();
+    let imagesDownloaded = 0;
+    let localHeroImage = pkg.heroImage;
+    if (pkg.sourceImageUrl) {
+      const dl = await downloadImageToPublic(
+        pkg.sourceImageUrl,
+        pkg.slug,
+        imageCache
+      );
+      if (dl.path) localHeroImage = dl.path;
+      if (dl.newlyDownloaded) imagesDownloaded += 1;
+    }
+
+    const built = await buildPackageDetailData({
+      depId: pkg.externalId,
+      slug: pkg.slug,
+      title: pkg.title,
+      durationDays: pkg.durationDays,
+      pricePerGuest: pkg.pricePerGuest,
+      localHeroImage,
+      remotePkg,
+      restBase,
+      restApiKey,
+      expertsByKey,
+      cabsByHub,
+      imageCache,
+    });
+    imagesDownloaded += built.downloadedCount;
+    const d = built.detailData;
+
+    const simpleItinerary =
+      d.itineraryDays.length > 0
+        ? d.itineraryDays.map((dayItem) => ({
+            day: dayItem.day,
+            title: dayItem.title,
+            location: pkg.routeLabel.split("+")[0]?.trim() || pkg.title,
+            description: dayItem.activities.join(" "),
+            stay: pkg.hotelTier,
+          }))
+        : undefined;
+
+    await prisma.package.update({
+      where: { id: pkg.id },
+      data: {
+        lastSyncedAt: new Date(),
+        heroImage: localHeroImage,
+        hasMultiplePlans: d.plans.length > 1,
+        detailData: d as unknown as object,
+        ...(d.sightseeingList.length > 0
+          ? { highlights: d.sightseeingList.slice(0, 6) }
+          : {}),
+        ...(d.inclusions.length > 0 ? { inclusions: d.inclusions } : {}),
+        ...(simpleItinerary
+          ? { itinerary: simpleItinerary as unknown as object[] }
+          : {}),
+      },
+    });
+
+    const citiesCount =
+      (d.pickupOptions?.length || 1) + (d.connectingCabs?.length || 0);
+    const message = `Synced details for ${pkg.title}: ${d.plans.length || 1} plan tier(s), ${d.departureDates.length} date(s), ${d.flightSegments.length} flight leg(s), ${citiesCount} city option(s), ${d.hotels.length} hotel(s), ${d.addons.length} add-on(s), ${d.itineraryDays.length} itinerary day(s).`;
+
+    await prisma.syncLog.update({
+      where: { id: log.id },
+      data: {
+        status: "SUCCESS",
+        packagesFound: 1,
+        packagesSynced: 1,
+        imagesDownloaded,
+        message,
+        finishedAt: new Date(),
+      },
+    });
+
+    return {
+      logId: log.id,
+      syncScope: "PACKAGE",
+      packageSlug: pkg.slug,
+      packageTitle: pkg.title,
+      status: "SUCCESS",
+      packagesFound: 1,
+      packagesSynced: 1,
+      imagesDownloaded,
+      message,
+    };
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Single-package sync failed";
+    await prisma.syncLog.update({
+      where: { id: log.id },
+      data: {
+        status: "FAILED",
+        message,
+        finishedAt: new Date(),
+      },
+    });
+    throw error;
+  }
+}
