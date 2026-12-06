@@ -50,9 +50,9 @@ export async function POST(request: NextRequest) {
     user: { email, name: "Concierge Admin", role: "admin" },
   });
 
+  const forwardedProto = (request.headers.get("x-forwarded-proto") ?? "").toLowerCase();
   const isHttps =
-    request.nextUrl.protocol === "https:" ||
-    request.headers.get("x-forwarded-proto") === "https";
+    request.nextUrl.protocol === "https:" || forwardedProto.includes("https");
 
   response.cookies.set(ADMIN_COOKIE_NAME, token, {
     httpOnly: true,

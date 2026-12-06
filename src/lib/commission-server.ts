@@ -60,6 +60,51 @@ export async function getCommissionRule(): Promise<CommissionRuleDTO> {
   }
 }
 
+async function ensureCommissionTable() {
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "CommissionRule" (
+      "id" TEXT PRIMARY KEY,
+      "enabled" BOOLEAN NOT NULL DEFAULT false,
+      "mode" TEXT NOT NULL DEFAULT 'TIERED',
+      "thresholdAmount" INTEGER NOT NULL DEFAULT 100000,
+      "percentRate" DOUBLE PRECISION NOT NULL DEFAULT 5,
+      "flatAmount" INTEGER NOT NULL DEFAULT 5000,
+      "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+
+async function upsertCommissionRuleViaRawSql(input: {
+  enabled: boolean;
+  mode: string;
+  thresholdAmount: number;
+  percentRate: number;
+  flatAmount: number;
+}): Promise<RawCommissionRow> {
+  await ensureCommissionTable();
+  await prisma.$executeRaw`
+    INSERT INTO "CommissionRule" ("id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "updatedAt")
+    VALUES ('default', ${input.enabled}, ${input.mode}, ${input.thresholdAmount}, ${input.percentRate}, ${input.flatAmount}, NOW())
+    ON CONFLICT ("id") DO UPDATE SET
+      "enabled" = EXCLUDED."enabled",
+      "mode" = EXCLUDED."mode",
+      "thresholdAmount" = EXCLUDED."thresholdAmount",
+      "percentRate" = EXCLUDED."percentRate",
+      "flatAmount" = EXCLUDED."flatAmount",
+      "updatedAt" = NOW()
+  `;
+  const rows = await prisma.$queryRaw<RawCommissionRow[]>`
+    SELECT "id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "updatedAt"
+    FROM "CommissionRule"
+    WHERE "id" = 'default'
+    LIMIT 1
+  `;
+  if (!rows[0]) {
+    throw new Error("Unable to persist CommissionRule row.");
+  }
+  return rows[0];
+}
+
 export async function upsertCommissionRule(input: {
   enabled: boolean;
   mode: string;
@@ -95,46 +140,42 @@ export async function upsertCommissionRule(input: {
 
   let row: RawCommissionRow;
   if (delegate) {
-    row = await delegate.upsert({
-      where: { id: "default" },
-      update: {
+    try {
+      row = await delegate.upsert({
+        where: { id: "default" },
+        update: {
+          enabled: input.enabled,
+          mode,
+          thresholdAmount: input.thresholdAmount,
+          percentRate: input.percentRate,
+          flatAmount: input.flatAmount,
+        },
+        create: {
+          id: "default",
+          enabled: input.enabled,
+          mode,
+          thresholdAmount: input.thresholdAmount,
+          percentRate: input.percentRate,
+          flatAmount: input.flatAmount,
+        },
+      });
+    } catch {
+      row = await upsertCommissionRuleViaRawSql({
         enabled: input.enabled,
         mode,
         thresholdAmount: input.thresholdAmount,
         percentRate: input.percentRate,
         flatAmount: input.flatAmount,
-      },
-      create: {
-        id: "default",
-        enabled: input.enabled,
-        mode,
-        thresholdAmount: input.thresholdAmount,
-        percentRate: input.percentRate,
-        flatAmount: input.flatAmount,
-      },
-    });
-  } else {
-    await prisma.$executeRaw`
-      INSERT INTO "CommissionRule" ("id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "updatedAt")
-      VALUES ('default', ${input.enabled}, ${mode}, ${input.thresholdAmount}, ${input.percentRate}, ${input.flatAmount}, NOW())
-      ON CONFLICT ("id") DO UPDATE SET
-        "enabled" = EXCLUDED."enabled",
-        "mode" = EXCLUDED."mode",
-        "thresholdAmount" = EXCLUDED."thresholdAmount",
-        "percentRate" = EXCLUDED."percentRate",
-        "flatAmount" = EXCLUDED."flatAmount",
-        "updatedAt" = NOW()
-    `;
-    const rows = await prisma.$queryRaw<RawCommissionRow[]>`
-      SELECT "id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "updatedAt"
-      FROM "CommissionRule"
-      WHERE "id" = 'default'
-      LIMIT 1
-    `;
-    if (!rows[0]) {
-      throw new Error("Unable to persist CommissionRule row.");
+      });
     }
-    row = rows[0];
+  } else {
+    row = await upsertCommissionRuleViaRawSql({
+      enabled: input.enabled,
+      mode,
+      thresholdAmount: input.thresholdAmount,
+      percentRate: input.percentRate,
+      flatAmount: input.flatAmount,
+    });
   }
 
   return {

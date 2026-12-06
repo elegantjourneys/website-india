@@ -65,6 +65,18 @@ function formatDuration(startedAt: string, finishedAt: string | null): string {
   return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
+function formatAdminDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" });
+}
+
+function formatAdminDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+}
+
 const STATUS_BADGE_MAP: Record<string, string> = {
   NEW: "bg-blue-50 text-blue-700 border-blue-200",
   CONTACTED: "bg-amber-50 text-amber-700 border-amber-200",
@@ -671,7 +683,7 @@ export function AdminDashboardClient({
                     label: "Sync Executions",
                     value: logs.length,
                     sub: logs[0]
-                      ? `Last: ${new Date(logs[0].startedAt).toLocaleDateString()}`
+                      ? `Last: ${formatAdminDate(logs[0].startedAt)}`
                       : "No runs yet",
                     icon: Activity,
                     cardClass:
@@ -819,7 +831,7 @@ export function AdminDashboardClient({
                             </p>
                           </div>
                           <span className="shrink-0 text-[11px] text-slate-400">
-                            {new Date(inq.createdAt).toLocaleDateString()}
+                            {formatAdminDate(inq.createdAt)}
                           </span>
                         </div>
                       ))}
@@ -1665,7 +1677,7 @@ export function AdminDashboardClient({
                         )}
                         <span className="inline-flex items-center gap-1 text-xs text-slate-500">
                           <Clock className="h-3.5 w-3.5" />
-                          {new Date(log.startedAt).toLocaleString()} (
+                          {formatAdminDateTime(log.startedAt)} (
                           {formatDuration(log.startedAt, log.finishedAt)})
                         </span>
                       </div>
@@ -1748,7 +1760,7 @@ export function AdminDashboardClient({
                           {sub.email}
                         </span>
                         <span className="text-slate-400">
-                          {new Date(sub.createdAt).toLocaleDateString()}
+                          {formatAdminDate(sub.createdAt)}
                         </span>
                       </li>
                     ))}

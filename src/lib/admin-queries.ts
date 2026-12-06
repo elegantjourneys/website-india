@@ -35,6 +35,14 @@ export interface AdminSubscriberItem {
   createdAt: string;
 }
 
+async function safeAdminQuery<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await fn();
+  } catch {
+    return fallback;
+  }
+}
+
 export async function getAdminDashboardData() {
   const [
     syncSnapshot,
@@ -45,26 +53,41 @@ export async function getAdminDashboardData() {
     journalCount,
     commissionRule,
   ] = await Promise.all([
-      getSyncDashboardSnapshot(),
-      prisma.inquiry.findMany({
-        orderBy: { createdAt: "desc" },
-        include: {
-          package: { select: { title: true, slug: true } },
-        },
-      }),
-      prisma.destination.findMany({
-        orderBy: { sortOrder: "asc" },
-        include: {
-          packages: { select: { pricePerGuest: true } },
-        },
-      }),
-      prisma.newsletterSubscriber.findMany({
-        orderBy: { createdAt: "desc" },
-      }),
-      prisma.review.count(),
-      prisma.journalArticle.count(),
-      getCommissionRule(),
-    ]);
+    safeAdminQuery(
+      () => getSyncDashboardSnapshot(),
+      { logs: [], packages: [], packageCount: 0 }
+    ),
+    safeAdminQuery(
+      () =>
+        prisma.inquiry.findMany({
+          orderBy: { createdAt: "desc" },
+          include: {
+            package: { select: { title: true, slug: true } },
+          },
+        }),
+      []
+    ),
+    safeAdminQuery(
+      () =>
+        prisma.destination.findMany({
+          orderBy: { sortOrder: "asc" },
+          include: {
+            packages: { select: { pricePerGuest: true } },
+          },
+        }),
+      []
+    ),
+    safeAdminQuery(
+      () =>
+        prisma.newsletterSubscriber.findMany({
+          orderBy: { createdAt: "desc" },
+        }),
+      []
+    ),
+    safeAdminQuery(() => prisma.review.count(), 0),
+    safeAdminQuery(() => prisma.journalArticle.count(), 0),
+    getCommissionRule(),
+  ]);
 
   const inquiries: AdminInquiryItem[] = inquiriesRows.map((i) => ({
     id: i.id,

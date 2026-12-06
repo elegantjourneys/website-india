@@ -44,30 +44,101 @@ export async function getSyncDashboardSnapshot(): Promise<{
   packages: PackageSyncSummary[];
   packageCount: number;
 }> {
-  const [logRows, pkgRows] = await Promise.all([
-    prisma.syncLog.findMany({
-      orderBy: { startedAt: "desc" },
-    }),
-    prisma.package.findMany({
-      orderBy: [
-        { destination: { sortOrder: "asc" } },
-        { pricePerGuest: "asc" },
-      ],
-      select: {
-        id: true,
-        slug: true,
-        externalId: true,
-        title: true,
-        sourceUrl: true,
-        heroImage: true,
-        pricePerGuest: true,
-        hasMultiplePlans: true,
-        lastSyncedAt: true,
-        detailData: true,
-        destination: { select: { name: true } },
-      },
-    }),
-  ]);
+  let logRows: Array<{
+    id: string;
+    sourceUrl: string;
+    syncScope?: string | null;
+    packageSlug?: string | null;
+    packageTitle?: string | null;
+    status: string;
+    packagesFound: number;
+    packagesSynced: number;
+    imagesDownloaded: number;
+    message: string | null;
+    startedAt: Date;
+    finishedAt: Date | null;
+  }> = [];
+
+  let pkgRows: Array<{
+    id: string;
+    slug: string;
+    externalId: string | null;
+    title: string;
+    sourceUrl?: string | null;
+    heroImage: string;
+    pricePerGuest: number;
+    hasMultiplePlans: boolean;
+    lastSyncedAt?: Date | null;
+    detailData?: unknown;
+    destination?: { name: string } | null;
+  }> = [];
+
+  try {
+    const [fetchedLogs, fetchedPkgs] = await Promise.all([
+      prisma.syncLog.findMany({
+        orderBy: { startedAt: "desc" },
+      }),
+      prisma.package.findMany({
+        orderBy: [
+          { destination: { sortOrder: "asc" } },
+          { pricePerGuest: "asc" },
+        ],
+        select: {
+          id: true,
+          slug: true,
+          externalId: true,
+          title: true,
+          sourceUrl: true,
+          heroImage: true,
+          pricePerGuest: true,
+          hasMultiplePlans: true,
+          lastSyncedAt: true,
+          detailData: true,
+          destination: { select: { name: true } },
+        },
+      }),
+    ]);
+    logRows = fetchedLogs;
+    pkgRows = fetchedPkgs;
+  } catch {
+    // Fallback for production databases with older schema columns
+    try {
+      logRows = await prisma.syncLog.findMany({
+        orderBy: { startedAt: "desc" },
+        select: {
+          id: true,
+          sourceUrl: true,
+          status: true,
+          packagesFound: true,
+          packagesSynced: true,
+          imagesDownloaded: true,
+          message: true,
+          startedAt: true,
+          finishedAt: true,
+        },
+      });
+    } catch {
+      logRows = [];
+    }
+
+    try {
+      pkgRows = await prisma.package.findMany({
+        orderBy: { pricePerGuest: "asc" },
+        select: {
+          id: true,
+          slug: true,
+          externalId: true,
+          title: true,
+          heroImage: true,
+          pricePerGuest: true,
+          hasMultiplePlans: true,
+          destination: { select: { name: true } },
+        },
+      });
+    } catch {
+      pkgRows = [];
+    }
+  }
 
   const logs: SyncLogItem[] = logRows.map((r) => ({
     id: r.id,
@@ -86,8 +157,8 @@ export async function getSyncDashboardSnapshot(): Promise<{
 
   const packages: PackageSyncSummary[] = pkgRows.map((p) => {
     const d = (p.detailData ?? null) as PackageDetailData | null;
-    const plans = d?.plans ?? [];
-    const dates = d?.departureDates ?? [];
+    const plans = Array.isArray(d?.plans) ? d.plans : [];
+    const dates = Array.isArray(d?.departureDates) ? d.departureDates : [];
     const openDates = dates.filter(
       (dt) => dt.status !== "closed" && dt.seatsLeft > 0
     );
@@ -110,11 +181,11 @@ export async function getSyncDashboardSnapshot(): Promise<{
       slug: p.slug,
       externalId: p.externalId,
       title: p.title,
-      destinationName: p.destination.name,
-      sourceUrl: p.sourceUrl,
+      destinationName: p.destination?.name ?? "India",
+      sourceUrl: p.sourceUrl ?? null,
       heroImage: p.heroImage,
       pricePerGuest: p.pricePerGuest,
-      hasMultiplePlans: p.hasMultiplePlans,
+      hasMultiplePlans: Boolean(p.hasMultiplePlans),
       lastSyncedAt: p.lastSyncedAt ? p.lastSyncedAt.toISOString() : null,
       plansCount: plans.length,
       planLabels: plans.map((pl) => pl.name),
