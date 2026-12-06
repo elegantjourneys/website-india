@@ -22,10 +22,24 @@ const SOURCE_URL =
 
 const CHROME_CANDIDATES = [
   process.env.CHROME_PATH,
+  process.env.PUPPETEER_EXECUTABLE_PATH,
+  // Windows
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
   "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
   "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
   "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  // Linux / Docker containers
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/snap/bin/chromium",
+  "/usr/local/bin/chromium",
+  "/usr/local/bin/google-chrome",
+  // macOS
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 ].filter((p): p is string => Boolean(p));
 
 interface ExtractedCard {
@@ -742,6 +756,391 @@ function buildCabHubMap(allCabPrices: any[]): Map<string, ConnectingCabDetail[]>
   return cabsByHub;
 }
 
+const SOURCE_FETCH_HEADERS = {
+  "User-Agent":
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  Accept: "text/html,application/xhtml+xml,application/javascript,text/javascript,*/*;q=0.9",
+};
+
+function extractHiddenPartnerIds(bundleJs: string): Set<string> {
+  const hiddenIds = new Set<string>();
+  const marker = "LISTING_GROUPS=";
+  const idx = bundleJs.indexOf(marker);
+  if (idx < 0) return hiddenIds;
+  const slice = bundleJs.slice(idx + marker.length, idx + marker.length + 1200);
+  const partnerBlockRegex = /partnerIds:\s*\[([^\]]*)\]/g;
+  for (const m of slice.matchAll(partnerBlockRegex)) {
+    const idMatches = m[1].matchAll(/["']([0-9a-f-]{36})["']/gi);
+    for (const idMatch of idMatches) {
+      hiddenIds.add(idMatch[1]);
+    }
+  }
+  return hiddenIds;
+}
+
+async function discoverSourceCredentialsBrowserless(targetUrl: string): Promise<{
+  restBase: string;
+  restApiKey: string;
+  hiddenIds: Set<string>;
+  sourceOrigin: string;
+}> {
+  const parsedUrl = new URL(targetUrl);
+  const sourceOrigin = parsedUrl.origin;
+
+  const htmlRes = await fetch(sourceOrigin, {
+    headers: SOURCE_FETCH_HEADERS,
+    cache: "no-store",
+  });
+  if (!htmlRes.ok) {
+    throw new Error(`Source HTML request failed (${htmlRes.status})`);
+  }
+  const html = await htmlRes.text();
+
+  const scriptPaths = new Set<string>();
+  for (const m of html.matchAll(/(?:src|href)=["']([^"']*assets\/[^"']+\.js)["']/gi)) {
+    if (m[1]) scriptPaths.add(m[1]);
+  }
+  for (const m of html.matchAll(/<script[^>]+src=["']([^"']+\.js)["']/gi)) {
+    if (m[1]) scriptPaths.add(m[1]);
+  }
+
+  let restBase: string | null = null;
+  let restApiKey: string | null = null;
+  const hiddenIds = new Set<string>();
+
+  for (const scriptPath of scriptPaths) {
+    const scriptUrl = new URL(scriptPath, sourceOrigin).toString();
+    const jsRes = await fetch(scriptUrl, {
+      headers: SOURCE_FETCH_HEADERS,
+      cache: "no-store",
+    });
+    if (!jsRes.ok) continue;
+    const js = await jsRes.text();
+
+    if (!restBase) {
+      const urlMatch = js.match(
+        /https:\/\/[a-zA-Z0-9-]+\.(?:supabase\.co|lovable\.cloud)/
+      );
+      if (urlMatch?.[0]) {
+        restBase = `${urlMatch[0]}/rest/v1`;
+      }
+    }
+    if (!restApiKey) {
+      const keyMatch = js.match(
+        /sb_publishable_[A-Za-z0-9_-]{10,}|eyJ[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{30,}\.[A-Za-z0-9_-]{20,}/
+      );
+      if (keyMatch?.[0]) {
+        restApiKey = keyMatch[0];
+      }
+    }
+    for (const hid of extractHiddenPartnerIds(js)) {
+      hiddenIds.add(hid);
+    }
+
+    if (restBase && restApiKey) break;
+  }
+
+  if (!restBase || !restApiKey) {
+    throw new Error(
+      "Could not discover source REST endpoint and API key from frontend bundle."
+    );
+  }
+
+  return { restBase, restApiKey, hiddenIds, sourceOrigin };
+}
+
+function formatCompactCardDates(dates: Array<{ date: string; seatsLeft: number; status: string }>): string | null {
+  const openDates = dates
+    .filter((d) => d.status !== "closed" && d.seatsLeft > 0)
+    .map((d) => d.date)
+    .sort();
+  if (openDates.length === 0) return null;
+
+  const formatted = openDates.slice(0, 4).map((iso) => {
+    const dt = new Date(`${iso}T00:00:00Z`);
+    if (Number.isNaN(dt.getTime())) return iso;
+    const day = dt.getUTCDate();
+    const mon = dt.toLocaleString("en-US", { month: "short", timeZone: "UTC" });
+    return `${day} ${mon}`;
+  });
+  return openDates.length > 4
+    ? `Seats available on ${formatted.join(", ")} +${openDates.length - 4} more`
+    : `Seats available on ${formatted.join(", ")}`;
+}
+
+async function fetchCardsBrowserless(
+  restBase: string,
+  restApiKey: string,
+  sourceOrigin: string,
+  hiddenIds: Set<string>
+): Promise<ExtractedCard[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  type AnyRow = Record<string, any>;
+
+  const [
+    liveDepartures,
+    allImages,
+    allDates,
+    allPlans,
+    allPlanPricing,
+    allPaxPricing,
+    allHotelPricing,
+    allFlights,
+    allPickups,
+    allCabs,
+  ] = await Promise.all([
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "fixed_departures?select=*&status=eq.live&order=display_order.asc"
+    ),
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "fd_images?select=fixed_departure_id,image_url,alt_text,image_type,display_order&order=display_order.asc"
+    ),
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "departure_dates?select=fixed_departure_id,departure_date,total_seats,seats_left,status,price_per_person&order=departure_date.asc"
+    ),
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "fd_plans?select=fixed_departure_id,plan_code,label,tagline,is_default,display_order,is_active&is_active=eq.true&order=display_order.asc"
+    ),
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "fd_plan_pricing?select=fixed_departure_id,plan_code,pax_type,applies_on_date,price_delta&pax_type=like.adult*"
+    ),
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "pax_pricing?select=fixed_departure_id,pax_type,price_per_person"
+    ),
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "hotel_pricing?select=fixed_departure_id,price_per_person"
+    ),
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "flight_segments?select=fixed_departure_id,direction,leg_order,origin_city,airline,is_active&is_active=eq.true&order=leg_order.asc"
+    ),
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "pickup_options?select=fixed_departure_id,city_label,is_default,display_order&order=display_order.asc"
+    ),
+    fetchRestJson<AnyRow>(
+      restBase,
+      restApiKey,
+      "connecting_cab_prices?select=hub,city,city_key,is_active&is_active=eq.true"
+    ),
+  ]);
+
+  const imagesByFd = new Map<string, AnyRow[]>();
+  for (const row of allImages) {
+    const fdId = String(row.fixed_departure_id ?? "");
+    if (!fdId) continue;
+    const list = imagesByFd.get(fdId) ?? [];
+    list.push(row);
+    imagesByFd.set(fdId, list);
+  }
+
+  const datesByFd = new Map<string, AnyRow[]>();
+  for (const row of allDates) {
+    const fdId = String(row.fixed_departure_id ?? "");
+    if (!fdId) continue;
+    const list = datesByFd.get(fdId) ?? [];
+    list.push(row);
+    datesByFd.set(fdId, list);
+  }
+
+  const plansByFd = new Map<string, AnyRow[]>();
+  for (const row of allPlans) {
+    const fdId = String(row.fixed_departure_id ?? "");
+    if (!fdId) continue;
+    const list = plansByFd.get(fdId) ?? [];
+    list.push(row);
+    plansByFd.set(fdId, list);
+  }
+
+  const planPricingByFd = new Map<string, AnyRow[]>();
+  for (const row of allPlanPricing) {
+    const fdId = String(row.fixed_departure_id ?? "");
+    if (!fdId) continue;
+    const list = planPricingByFd.get(fdId) ?? [];
+    list.push(row);
+    planPricingByFd.set(fdId, list);
+  }
+
+  const paxMinByFd = new Map<string, number>();
+  for (const row of allPaxPricing) {
+    const fdId = String(row.fixed_departure_id ?? "");
+    const paxType = String(row.pax_type ?? "");
+    const price = Number(row.price_per_person ?? 0);
+    if (!fdId || !paxType.startsWith("adult_") || !Number.isFinite(price) || price <= 0) {
+      continue;
+    }
+    const prev = paxMinByFd.get(fdId);
+    if (prev === undefined || price < prev) paxMinByFd.set(fdId, price);
+  }
+
+  const hotelMinByFd = new Map<string, number>();
+  for (const row of allHotelPricing) {
+    const fdId = String(row.fixed_departure_id ?? "");
+    const price = Number(row.price_per_person ?? 0);
+    if (!fdId || !Number.isFinite(price) || price <= 0) continue;
+    const prev = hotelMinByFd.get(fdId);
+    if (prev === undefined || price < prev) hotelMinByFd.set(fdId, price);
+  }
+
+  const onwardFlightByFd = new Map<string, AnyRow>();
+  for (const row of allFlights) {
+    const fdId = String(row.fixed_departure_id ?? "");
+    if (!fdId || row.direction === "return") continue;
+    if (!onwardFlightByFd.has(fdId)) onwardFlightByFd.set(fdId, row);
+  }
+
+  const pickupsByFd = new Map<string, AnyRow[]>();
+  for (const row of allPickups) {
+    const fdId = String(row.fixed_departure_id ?? "");
+    if (!fdId) continue;
+    const list = pickupsByFd.get(fdId) ?? [];
+    list.push(row);
+    pickupsByFd.set(fdId, list);
+  }
+
+  const cabCountByHub = new Map<string, number>();
+  for (const row of allCabs) {
+    const hub = String(row.hub ?? "").trim().toUpperCase();
+    if (!hub) continue;
+    cabCountByHub.set(hub, (cabCountByHub.get(hub) ?? 0) + 1);
+  }
+
+  const cards: ExtractedCard[] = [];
+
+  for (const dep of liveDepartures) {
+    const externalId = String(dep.id ?? "").trim();
+    if (!externalId || hiddenIds.has(externalId)) continue;
+
+    const imgs = imagesByFd.get(externalId) ?? [];
+    const cardImg =
+      imgs.find((img) => img.image_type === "card" && img.image_url) ??
+      imgs.find((img) => Number(img.display_order) === 1 && img.image_url) ??
+      imgs.find((img) => Boolean(img.image_url));
+    const imageUrl = cardImg?.image_url ? String(cardImg.image_url) : null;
+
+    const depDates = (datesByFd.get(externalId) ?? []).map((d) => ({
+      date: String(d.departure_date ?? ""),
+      totalSeats: Number(d.total_seats ?? 0),
+      seatsLeft: Math.max(0, Number(d.seats_left ?? 0)),
+      status: String(d.status ?? "open"),
+      pricePerPerson: Number(d.price_per_person ?? 0),
+    }));
+
+    const seatsLeft = depDates.reduce((sum, d) => sum + d.seatsLeft, 0);
+    const seatsTotal = depDates.reduce((sum, d) => sum + d.totalSeats, 0);
+    const seatDatesLine = formatCompactCardDates(depDates);
+
+    const openDateMinPrice = depDates
+      .filter((d) => d.status === "open" && d.pricePerPerson > 0)
+      .reduce<number | null>((min, d) => (min === null || d.pricePerPerson < min ? d.pricePerPerson : min), null);
+    const anyDateMinPrice = depDates
+      .filter((d) => d.pricePerPerson > 0)
+      .reduce<number | null>((min, d) => (min === null || d.pricePerPerson < min ? d.pricePerPerson : min), null);
+
+    const baseMinPrice =
+      paxMinByFd.get(externalId) ??
+      hotelMinByFd.get(externalId) ??
+      openDateMinPrice ??
+      anyDateMinPrice ??
+      50000;
+
+    const plans = plansByFd.get(externalId) ?? [];
+    const planPricingRows = planPricingByFd.get(externalId) ?? [];
+    let bestPlanPrice = baseMinPrice;
+    let bestPlanCode = "";
+    if (plans.length > 0 && planPricingRows.length > 0) {
+      let lowest = Number.POSITIVE_INFINITY;
+      for (const pl of plans) {
+        const code = String(pl.plan_code ?? "");
+        const matchingRows = planPricingRows.filter((r) => String(r.plan_code ?? "") === code);
+        if (matchingRows.length === 0) continue;
+        const minDelta = matchingRows.reduce((m, r) => Math.min(m, Number(r.price_delta ?? 0)), 0);
+        const candidate = Math.max(0, baseMinPrice + minDelta);
+        if (candidate > 0 && candidate < lowest) {
+          lowest = candidate;
+          bestPlanPrice = candidate;
+          bestPlanCode = code;
+        }
+      }
+    }
+
+    const firstFlight = onwardFlightByFd.get(externalId);
+    const cardFromLabel = dep.card_from_label ? String(dep.card_from_label).trim() : "";
+    const flightLine = cardFromLabel
+      ? cardFromLabel
+      : dep.has_flight && firstFlight?.origin_city
+      ? `From ${firstFlight.origin_city}${firstFlight.airline ? ` - ${firstFlight.airline} Flight` : ""}`
+      : "";
+
+    const extraPickupCount = Math.max(
+      0,
+      (pickupsByFd.get(externalId) ?? []).filter((p) => !p.is_default).length
+    );
+    const hub = String(dep.connecting_cab_hub ?? "").trim().toUpperCase();
+    const moreCitiesCount = extraPickupCount + (hub ? cabCountByHub.get(hub) ?? 0 : 0);
+
+    const pillLabel = dep.card_pill_label ? String(dep.card_pill_label).trim() : "";
+    const title = String(dep.title ?? "").trim();
+    const route = String(dep.route || dep.destination || "").trim();
+    const travelWindow = String(dep.departure_period ?? "").trim();
+    const hotelTier = String(dep.card_hotel_rating ?? "4 Star Hotels").trim();
+    const mealPlan = dep.card_meals_label ? String(dep.card_meals_label).trim() : "";
+    const sightseeingTag = dep.card_group_label
+      ? String(dep.card_group_label).trim()
+      : dep.private_sightseeing
+      ? "Private Sightseeing"
+      : "";
+
+    const textLines = [
+      pillLabel,
+      route,
+      title,
+      travelWindow,
+      flightLine,
+      moreCitiesCount > 0 ? `+${moreCitiesCount} more cities` : "",
+      hotelTier,
+      mealPlan,
+      sightseeingTag,
+      `${seatsLeft} seats left`,
+      `${seatsTotal} total`,
+      seatDatesLine ?? "",
+      `₹${Math.round(bestPlanPrice).toLocaleString("en-IN")}`,
+      plans.length > 1 ? "View Plans" : "EMI available",
+      bestPlanCode ? `Trusted ${bestPlanCode}` : "",
+    ].filter(Boolean);
+
+    const sourceUrl = `${sourceOrigin}/departure/${externalId}${
+      bestPlanCode ? `?plan=${encodeURIComponent(bestPlanCode)}` : ""
+    }`;
+
+    cards.push({
+      externalId,
+      sourceUrl,
+      imageUrl,
+      textLines,
+      rawText: textLines.join("\n"),
+    });
+  }
+
+  return cards;
+}
+
 async function captureSourceSession(
   targetUrl: string,
   collectCards: boolean
@@ -750,9 +1149,44 @@ async function captureSourceSession(
   restApiKey: string | null;
   cards: ExtractedCard[];
 }> {
+  let browserlessError: string | null = null;
+  try {
+    const { restBase, restApiKey, hiddenIds, sourceOrigin } =
+      await discoverSourceCredentialsBrowserless(targetUrl);
+
+    if (!collectCards) {
+      return { restBase, restApiKey, cards: [] };
+    }
+
+    const cards = await fetchCardsBrowserless(
+      restBase,
+      restApiKey,
+      sourceOrigin,
+      hiddenIds
+    );
+    if (cards.length > 0) {
+      return { restBase, restApiKey, cards };
+    }
+    browserlessError = "Browserless query returned 0 live packages.";
+  } catch (err) {
+    browserlessError =
+      err instanceof Error ? err.message : "Browserless sync failed";
+  }
+
   let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
   try {
-    const executablePath = await resolveBrowserExecutable();
+    let executablePath: string;
+    try {
+      executablePath = await resolveBrowserExecutable();
+    } catch (browserErr) {
+      const browserMsg =
+        browserErr instanceof Error
+          ? browserErr.message
+          : "Chrome/Edge executable not found.";
+      throw new Error(
+        `Direct API sync unavailable (${browserlessError}) and fallback browser missing (${browserMsg})`
+      );
+    }
     browser = await puppeteer.launch({
       executablePath,
       headless: true,
