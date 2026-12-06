@@ -5,119 +5,11 @@ import { usePathname } from "next/navigation";
 import { ChevronDown, Compass, Menu, Plane, X } from "lucide-react";
 import { useState } from "react";
 
-interface SubmenuItem {
-  label: string;
-  href: string;
-}
-
-interface MenuDestination {
-  label: string;
-  slug: string;
-  submenus: SubmenuItem[];
-}
-
-const MENU_DESTINATIONS: MenuDestination[] = [
-  {
-    label: "Thailand",
-    slug: "thailand",
-    submenus: [
-      {
-        label: "All Thailand departures",
-        href: "/?country=Thailand",
-      },
-      {
-        label: "Ex-BOM",
-        href: "/?country=Thailand&city=Ex-BOM",
-      },
-      {
-        label: "Ex-DEL",
-        href: "/?country=Thailand&city=Ex-DEL",
-      },
-    ],
-  },
-  {
-    label: "Japan",
-    slug: "japan",
-    submenus: [
-      {
-        label: "All Japan departures",
-        href: "/?country=Japan",
-      },
-      {
-        label: "Ex-BLR",
-        href: "/?country=Japan&city=Ex-BLR",
-      },
-      {
-        label: "Ex-BOM",
-        href: "/?country=Japan&city=Ex-BOM",
-      },
-      {
-        label: "Ex-DEL",
-        href: "/?country=Japan&city=Ex-DEL",
-      },
-    ],
-  },
-  {
-    label: "Bali",
-    slug: "bali",
-    submenus: [
-      {
-        label: "All Bali departures",
-        href: "/?country=Bali",
-      },
-      {
-        label: "Ex-DEL",
-        href: "/?country=Bali&city=Ex-DEL",
-      },
-    ],
-  },
-  {
-    label: "Kerala",
-    slug: "kerala-backwaters",
-    submenus: [
-      {
-        label: "All Kerala departures",
-        href: "/?country=Kerala",
-      },
-      {
-        label: "Ex-DEL",
-        href: "/?country=Kerala&city=Ex-DEL",
-      },
-    ],
-  },
-  {
-    label: "Singapore",
-    slug: "singapore",
-    submenus: [
-      {
-        label: "All Singapore departures",
-        href: "/?country=Singapore",
-      },
-      {
-        label: "Ex-DEL",
-        href: "/?country=Singapore&city=Ex-DEL",
-      },
-    ],
-  },
-  {
-    label: "Sri Lanka",
-    slug: "sri-lanka",
-    submenus: [
-      {
-        label: "All Sri Lanka departures",
-        href: "/?country=Sri%20Lanka",
-      },
-      {
-        label: "Ex-DEL",
-        href: "/?country=Sri%20Lanka&city=Ex-DEL",
-      },
-    ],
-  },
-];
+import type { NavDestinationMenu } from "@/lib/queries";
 
 const LOGO_URL = "/images/logo-ej.webp";
 
-export function Navbar() {
+export function Navbar({ menus }: { menus: NavDestinationMenu[] }) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
@@ -157,9 +49,9 @@ export function Navbar() {
           )}
         </Link>
 
-        {/* Center: Destination Menus + Submenus + All Departures */}
+        {/* Center: Dynamic Destination Menus + Submenus + All Departures */}
         <nav className="hidden items-center gap-1 lg:flex">
-          {MENU_DESTINATIONS.map((dest) => {
+          {menus.map((dest) => {
             const isOpen = openDropdown === dest.slug;
             return (
               <div
@@ -186,8 +78,10 @@ export function Navbar() {
                     type="button"
                     aria-label={`${dest.label} submenu`}
                     aria-expanded={isOpen}
-                    onClick={() =>
-                      setOpenDropdown(isOpen ? null : dest.slug)
+                    onClick={(e) =>
+                      setOpenDropdown(
+                        e.detail === 0 && isOpen ? null : dest.slug
+                      )
                     }
                     className="py-2 pr-2.5 pl-0.5"
                   >
@@ -266,7 +160,7 @@ export function Navbar() {
       {mobileOpen && (
         <div className="border-t border-slate-200 bg-white px-4 py-4 lg:hidden">
           <div className="space-y-1">
-            {MENU_DESTINATIONS.map((dest) => {
+            {menus.map((dest) => {
               const expanded = mobileExpanded === dest.slug;
               return (
                 <div key={dest.slug} className="border-b border-slate-100 pb-1">

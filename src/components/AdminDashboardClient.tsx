@@ -17,6 +17,7 @@ import {
   History,
   Image as ImageIcon,
   Inbox,
+  IndianRupee,
   Layers,
   LayoutDashboard,
   Loader2,
@@ -25,10 +26,13 @@ import {
   MapPin,
   Menu,
   Package as PackageIcon,
+  Percent,
   Plane,
   RefreshCw,
+  Save,
   Search,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Users,
   X,
@@ -40,8 +44,19 @@ import type {
   AdminSubscriberItem,
 } from "@/lib/admin-queries";
 import type { PackageSyncSummary, SyncLogItem } from "@/lib/sync-queries";
+import {
+  calculateCommissionBreakdown,
+  type CommissionMode,
+  type CommissionRuleDTO,
+} from "@/lib/commission";
 
-type AdminTab = "overview" | "inquiries" | "packages" | "sync" | "audience";
+type AdminTab =
+  | "overview"
+  | "inquiries"
+  | "packages"
+  | "commission"
+  | "sync"
+  | "audience";
 
 function formatDuration(startedAt: string, finishedAt: string | null): string {
   if (!finishedAt) return "Running";
@@ -66,6 +81,7 @@ export function AdminDashboardClient({
   subscribers,
   reviewsCount,
   journalCount,
+  initialCommissionRule,
 }: {
   adminEmail: string;
   initialPackages: PackageSyncSummary[];
@@ -75,6 +91,7 @@ export function AdminDashboardClient({
   subscribers: AdminSubscriberItem[];
   reviewsCount: number;
   journalCount: number;
+  initialCommissionRule: CommissionRuleDTO;
 }) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<AdminTab>("overview");
@@ -83,6 +100,10 @@ export function AdminDashboardClient({
   const [packages, setPackages] = useState(initialPackages);
   const [logs, setLogs] = useState(initialLogs);
   const [inquiries, setInquiries] = useState(initialInquiries);
+  const [commissionRule, setCommissionRule] = useState<CommissionRuleDTO>(
+    initialCommissionRule
+  );
+  const [savingCommission, setSavingCommission] = useState(false);
 
   const [syncingTarget, setSyncingTarget] = useState<string | null>(null);
   const [updatingInquiryId, setUpdatingInquiryId] = useState<string | null>(
@@ -197,6 +218,65 @@ export function AdminDashboardClient({
     }
   }
 
+  async function handleSaveCommission(nextRule?: CommissionRuleDTO) {
+    const payload = nextRule ?? commissionRule;
+    setSavingCommission(true);
+    setToast(null);
+    try {
+      const res = await fetch("/api/admin/commission", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: payload.enabled,
+          mode: payload.mode,
+          thresholdAmount: Number(payload.thresholdAmount) || 0,
+          percentRate: Number(payload.percentRate) || 0,
+          flatAmount: Number(payload.flatAmount) || 0,
+        }),
+      });
+      const rawText = await res.text();
+      let data: { ok?: boolean; rule?: CommissionRuleDTO; error?: string } = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          setToast({
+            type: "error",
+            text: `Server returned status ${res.status}. Please refresh the page and try again.`,
+          });
+          return;
+        }
+      }
+      if (!res.ok || !data.rule) {
+        setToast({
+          type: "error",
+          text:
+            data.error ??
+            `Failed to update commission rule (HTTP ${res.status}).`,
+        });
+        return;
+      }
+      setCommissionRule(data.rule);
+      setToast({
+        type: "success",
+        text: data.rule.enabled
+          ? `Commission rule saved (${data.rule.mode}). All storefront package prices updated.`
+          : "Commission rule saved (Currently Paused).",
+      });
+      router.refresh();
+    } catch (err) {
+      setToast({
+        type: "error",
+        text:
+          err instanceof Error
+            ? `Network error saving commission rule: ${err.message}`
+            : "Network error saving commission rule.",
+      });
+    } finally {
+      setSavingCommission(false);
+    }
+  }
+
   const totalOpenDates = packages.reduce((s, p) => s + p.openDatesCount, 0);
   const multiPlanCount = packages.filter((p) => p.plansCount > 1).length;
   const seatHoldCount = inquiries.filter((i) =>
@@ -226,6 +306,12 @@ export function AdminDashboardClient({
       label: "Packages & Plans",
       icon: PackageIcon,
       badge: packages.length,
+    },
+    {
+      key: "commission",
+      label: "Commission Rules",
+      icon: Percent,
+      badge: commissionRule.enabled ? "Active" : "Off",
     },
     {
       key: "sync",
@@ -388,7 +474,7 @@ export function AdminDashboardClient({
               >
                 <span className="flex items-center gap-2.5">
                   <CalendarCheck className="h-3.5 w-3.5 text-blue-400" />
-                  48h Hold Form
+                  24h Hold Form
                 </span>
                 <ExternalLink className="h-3 w-3 text-slate-500" />
               </Link>
@@ -544,6 +630,14 @@ export function AdminDashboardClient({
                     >
                       Manage Packages
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("commission")}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-500/20 px-4 py-2.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/30"
+                    >
+                      <Percent className="h-3.5 w-3.5" />
+                      Commission ({commissionRule.enabled ? "On" : "Off"})
+                    </button>
                   </div>
                 </div>
               </div>
@@ -565,7 +659,7 @@ export function AdminDashboardClient({
                   {
                     label: "Seat Holds & Inquiries",
                     value: inquiries.length,
-                    sub: `${seatHoldCount} 48h holds · ${newLeadCount} new`,
+                    sub: `${seatHoldCount} 24h holds · ${newLeadCount} new`,
                     icon: CalendarCheck,
                     cardClass:
                       "border-slate-800 bg-gradient-to-br from-[#0F172A] via-[#132238] to-[#0E2F3D] text-white",
@@ -690,7 +784,7 @@ export function AdminDashboardClient({
 
                   {inquiries.length === 0 ? (
                     <div className="mt-8 rounded-2xl border border-dashed border-blue-200 bg-blue-50/60 p-8 text-center text-sm text-slate-600">
-                      No concierge inquiries or 48h seat holds submitted yet.
+                      No concierge inquiries or 24h seat holds submitted yet.
                       Requests from <code className="font-mono">/inquire</code>{" "}
                       or <code className="font-mono">/hold-seats</code> appear
                       here live.
@@ -764,7 +858,7 @@ export function AdminDashboardClient({
                   <div className="flex flex-wrap gap-1 rounded-full bg-slate-900/80 p-1 text-[11px] font-semibold">
                     {[
                       { key: "ALL", label: "All" },
-                      { key: "SEAT_HOLD", label: "48h Holds" },
+                      { key: "SEAT_HOLD", label: "24h Holds" },
                       { key: "INQUIRY", label: "Inquiries" },
                       { key: "NEW", label: "New" },
                       { key: "CONFIRMED", label: "Confirmed" },
@@ -950,8 +1044,24 @@ export function AdminDashboardClient({
                               {pkg.title}
                             </Link>
                             <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
-                              ₹{pkg.pricePerGuest.toLocaleString("en-IN")}
+                              Base ₹{pkg.pricePerGuest.toLocaleString("en-IN")}
                             </span>
+                            {commissionRule.enabled && (() => {
+                              const bd = calculateCommissionBreakdown(
+                                pkg.pricePerGuest,
+                                commissionRule
+                              );
+                              return (
+                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
+                                  Sell ₹{bd.finalPrice.toLocaleString("en-IN")} (+₹
+                                  {bd.commissionAmount.toLocaleString("en-IN")}{" "}
+                                  {bd.appliedType === "FLAT"
+                                    ? "Flat"
+                                    : `${commissionRule.percentRate}%`}
+                                  )
+                                </span>
+                              );
+                            })()}
                           </div>
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
                             <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 font-semibold">
@@ -1003,6 +1113,470 @@ export function AdminDashboardClient({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: COMMISSION RULES */}
+          {activeTab === "commission" && (
+            <div className="space-y-6">
+              {/* Header + Enable Toggle */}
+              <div className="overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm">
+                <div className="flex flex-col justify-between gap-4 bg-gradient-to-r from-[#0B1120] to-[#162340] p-6 text-white lg:flex-row lg:items-center">
+                  <div>
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/30 bg-amber-500/15 px-3 py-0.5 text-[10px] font-semibold tracking-wider text-amber-200 uppercase">
+                      <Sliders className="h-3 w-3" />
+                      Dynamic Pricing Markup
+                    </span>
+                    <h2 className="font-editorial mt-2 text-2xl font-semibold text-white">
+                      Global Package Commission Rules
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-300">
+                      Configure percentage (%) and flat (₹) markups applied
+                      dynamically across every synced package and departure tier.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={commissionRule.enabled}
+                      disabled={savingCommission}
+                      onClick={() =>
+                        handleSaveCommission({
+                          ...commissionRule,
+                          enabled: !commissionRule.enabled,
+                        })
+                      }
+                      className={`inline-flex items-center gap-2.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
+                        commissionRule.enabled
+                          ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-100"
+                          : "border-rose-400/50 bg-rose-500/20 text-rose-100"
+                      }`}
+                    >
+                      <span
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          commissionRule.enabled ? "bg-emerald-500" : "bg-slate-600"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
+                            commissionRule.enabled ? "translate-x-4" : "translate-x-1"
+                          }`}
+                        />
+                      </span>
+                      <span>
+                        {commissionRule.enabled
+                          ? "Commission ON (Live)"
+                          : "Commission OFF (Paused)"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={savingCommission}
+                      onClick={() =>
+                        handleSaveCommission({
+                          ...commissionRule,
+                          enabled: true,
+                        })
+                      }
+                      className="inline-flex items-center gap-2 rounded-full bg-blue-600 px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-500 disabled:opacity-60"
+                    >
+                      {savingCommission ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      {savingCommission
+                        ? "Saving..."
+                        : commissionRule.enabled
+                        ? "Save & Apply"
+                        : "Save & Activate"}
+                    </button>
+                  </div>
+                </div>
+
+                {!commissionRule.enabled && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200 bg-amber-50 px-6 py-3 text-xs text-amber-950">
+                    <span>
+                      <strong>Commission is currently OFF:</strong> Homepage and
+                      package detail/plan pages are showing base supplier prices.
+                      Click <strong>Save &amp; Activate</strong> to apply prices on
+                      the website.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={savingCommission}
+                      onClick={() =>
+                        handleSaveCommission({
+                          ...commissionRule,
+                          enabled: true,
+                        })
+                      }
+                      className="rounded-full bg-amber-600 px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+                    >
+                      Activate &amp; Apply Now
+                    </button>
+                  </div>
+                )}
+
+                {/* Rule Mode Selector + Numeric Inputs */}
+                <div className="space-y-6 p-6">
+                  <div>
+                    <span className="block text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                      1. Select Commission Strategy
+                    </span>
+                    <div className="mt-3 grid gap-3 md:grid-cols-3">
+                      {(
+                        [
+                          {
+                            mode: "TIERED" as CommissionMode,
+                            title: "Smart Tiered (% + Flat)",
+                            desc: `Price over ₹${commissionRule.thresholdAmount.toLocaleString(
+                              "en-IN"
+                            )} → add Flat ₹${commissionRule.flatAmount.toLocaleString(
+                              "en-IN"
+                            )}; otherwise add ${commissionRule.percentRate}%.`,
+                            badge: "Recommended",
+                          },
+                          {
+                            mode: "PERCENT" as CommissionMode,
+                            title: "Percentage Only (%)",
+                            desc: `Add ${commissionRule.percentRate}% markup over base price on every package.`,
+                            badge: "% All",
+                          },
+                          {
+                            mode: "FLAT" as CommissionMode,
+                            title: "Flat Amount Only (₹)",
+                            desc: `Add fixed ₹${commissionRule.flatAmount.toLocaleString(
+                              "en-IN"
+                            )} over base price on every package.`,
+                            badge: "₹ Flat All",
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const selected = commissionRule.mode === opt.mode;
+                        return (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            onClick={() =>
+                              setCommissionRule((prev) => ({
+                                ...prev,
+                                mode: opt.mode,
+                              }))
+                            }
+                            className={`flex flex-col items-start justify-between rounded-2xl border p-4 text-left transition ${
+                              selected
+                                ? "border-blue-600 bg-gradient-to-br from-blue-50/90 via-white to-indigo-50/50 ring-1 ring-blue-600 shadow-xs"
+                                : "border-slate-200 bg-slate-50/60 hover:border-blue-300 hover:bg-white"
+                            }`}
+                          >
+                            <div className="flex w-full items-center justify-between gap-2">
+                              <span className="text-sm font-bold text-slate-900">
+                                {opt.title}
+                              </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  selected
+                                    ? "bg-blue-600 text-white"
+                                    : "bg-slate-200 text-slate-600"
+                                }`}
+                              >
+                                {opt.badge}
+                              </span>
+                            </div>
+                            <p className="mt-2 text-xs leading-relaxed text-slate-600">
+                              {opt.desc}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Numeric Settings */}
+                  <div className="grid gap-4 rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-50 via-white to-blue-50/40 p-5 md:grid-cols-3">
+                    <div>
+                      <label
+                        htmlFor="comm-threshold"
+                        className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                      >
+                        <IndianRupee className="h-3.5 w-3.5 text-blue-600" />
+                        Threshold Price (₹)
+                      </label>
+                      <input
+                        id="comm-threshold"
+                        type="number"
+                        min={0}
+                        step={5000}
+                        disabled={commissionRule.mode !== "TIERED"}
+                        value={commissionRule.thresholdAmount}
+                        onChange={(e) =>
+                          setCommissionRule((prev) => ({
+                            ...prev,
+                            thresholdAmount: Math.max(
+                              0,
+                              Number(e.target.value) || 0
+                            ),
+                          }))
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Default ₹1,00,000 (1 Lac). Prices strictly over this use
+                        Flat ₹.
+                      </p>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="comm-percent"
+                        className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                      >
+                        <Percent className="h-3.5 w-3.5 text-emerald-600" />
+                        Percentage Rate (%)
+                      </label>
+                      <input
+                        id="comm-percent"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.5}
+                        disabled={commissionRule.mode === "FLAT"}
+                        value={commissionRule.percentRate}
+                        onChange={(e) =>
+                          setCommissionRule((prev) => ({
+                            ...prev,
+                            percentRate: Math.min(
+                              100,
+                              Math.max(0, Number(e.target.value) || 0)
+                            ),
+                          }))
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Applied on packages up to ₹
+                        {commissionRule.thresholdAmount.toLocaleString("en-IN")}
+                        .
+                      </p>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="comm-flat"
+                        className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                      >
+                        <IndianRupee className="h-3.5 w-3.5 text-amber-600" />
+                        Flat Markup (₹)
+                      </label>
+                      <input
+                        id="comm-flat"
+                        type="number"
+                        min={0}
+                        step={500}
+                        disabled={commissionRule.mode === "PERCENT"}
+                        value={commissionRule.flatAmount}
+                        onChange={(e) =>
+                          setCommissionRule((prev) => ({
+                            ...prev,
+                            flatAmount: Math.max(
+                              0,
+                              Number(e.target.value) || 0
+                            ),
+                          }))
+                        }
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                      />
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Added on packages over ₹
+                        {commissionRule.thresholdAmount.toLocaleString("en-IN")}
+                        .
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Quick Presets */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-slate-500">
+                        Quick Presets:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCommissionRule((prev) => ({
+                            ...prev,
+                            enabled: true,
+                            mode: "TIERED",
+                            thresholdAmount: 100000,
+                            percentRate: 5,
+                            flatAmount: 5000,
+                          }))
+                        }
+                        className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+                      >
+                        1L Tier · 5% / ₹5,000
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCommissionRule((prev) => ({
+                            ...prev,
+                            enabled: true,
+                            mode: "TIERED",
+                            thresholdAmount: 100000,
+                            percentRate: 8,
+                            flatAmount: 7500,
+                          }))
+                        }
+                        className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+                      >
+                        1L Tier · 8% / ₹7,500
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCommissionRule((prev) => ({
+                            ...prev,
+                            enabled: true,
+                            mode: "TIERED",
+                            thresholdAmount: 100000,
+                            percentRate: 10,
+                            flatAmount: 10000,
+                          }))
+                        }
+                        className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+                      >
+                        1L Tier · 10% / ₹10,000
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={savingCommission}
+                      onClick={() =>
+                        handleSaveCommission({
+                          ...commissionRule,
+                          enabled: true,
+                        })
+                      }
+                      className="inline-flex items-center gap-2 rounded-full bg-[#0B1120] px-6 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-60"
+                    >
+                      {savingCommission ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      {savingCommission
+                        ? "Saving Commission..."
+                        : commissionRule.enabled
+                        ? "Save Commission Rules"
+                        : "Save & Activate Commission"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Live Package Price Preview Table */}
+              <div className="overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/80 px-6 py-4">
+                  <div>
+                    <h3 className="font-editorial text-xl font-semibold text-slate-900">
+                      Live Commission Impact Preview ({packages.length} Packages)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Re-syncing packages preserves base supplier pricing and
+                      re-applies this commission rule automatically.
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-bold ${
+                      commissionRule.enabled
+                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                        : "bg-slate-200 text-slate-600"
+                    }`}
+                  >
+                    {commissionRule.enabled ? "Live Preview Active" : "Rule Paused (Base Prices)"}
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                      <tr>
+                        <th className="px-5 py-3">Package</th>
+                        <th className="px-4 py-3">Base Price</th>
+                        <th className="px-4 py-3">Applied Rule</th>
+                        <th className="px-4 py-3">Commission</th>
+                        <th className="px-4 py-3">Final Storefront</th>
+                        <th className="px-5 py-3 text-right">Inspect</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {packages.map((pkg) => {
+                        const bd = calculateCommissionBreakdown(
+                          pkg.pricePerGuest,
+                          commissionRule
+                        );
+                        return (
+                          <tr
+                            key={pkg.id}
+                            className="transition hover:bg-blue-50/30"
+                          >
+                            <td className="px-5 py-3.5">
+                              <p className="font-semibold text-slate-900">
+                                {pkg.title}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                {pkg.destinationName}
+                              </p>
+                            </td>
+                            <td className="px-4 py-3.5 font-medium text-slate-700 tabular-nums">
+                              ₹{bd.basePrice.toLocaleString("en-IN")}
+                            </td>
+                            <td className="px-4 py-3.5">
+                              {bd.appliedType === "NONE" ? (
+                                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-500">
+                                  Paused (0)
+                                </span>
+                              ) : bd.appliedType === "FLAT" ? (
+                                <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
+                                  Flat +₹
+                                  {commissionRule.flatAmount.toLocaleString(
+                                    "en-IN"
+                                  )}
+                                </span>
+                              ) : (
+                                <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                  {commissionRule.percentRate}% Markup
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3.5 font-semibold text-emerald-700 tabular-nums">
+                              +₹{bd.commissionAmount.toLocaleString("en-IN")}
+                            </td>
+                            <td className="px-4 py-3.5 text-sm font-bold text-slate-900 tabular-nums">
+                              ₹{bd.finalPrice.toLocaleString("en-IN")}
+                            </td>
+                            <td className="px-5 py-3.5 text-right">
+                              <Link
+                                href={`/journeys/${pkg.slug}`}
+                                className="inline-flex items-center gap-1 font-semibold text-blue-600 hover:text-blue-800"
+                              >
+                                View
+                                <ExternalLink className="h-3 w-3" />
+                              </Link>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}

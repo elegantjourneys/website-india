@@ -112,6 +112,12 @@ export default async function HomePage({
   const reviews = reviewResult.items;
   const articles = journalResult.items.slice(0, 3);
 
+  const activeDestinations = destinations.filter(
+    (d) => (d.packageCount ?? 0) > 0
+  );
+  const displayDestinations =
+    activeDestinations.length > 0 ? activeDestinations : destinations;
+
   const initialDestSlug = resolveDestSlug(
     resolvedParams.country ?? resolvedParams.destination,
     destinations
@@ -153,7 +159,7 @@ export default async function HomePage({
           </div>
 
           <div className="mt-12 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-            {destinations.map((dest) => (
+            {displayDestinations.map((dest) => (
               <Link
                 key={dest.slug}
                 href={`/?country=${encodeURIComponent(dest.name)}`}

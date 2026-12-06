@@ -22,7 +22,7 @@ export default async function InquirePage({
             Private Concierge Desk
           </span>
           <h1 className="font-editorial mt-2 text-4xl font-semibold text-slate-900 sm:text-5xl">
-            Commission Your Bespoke Journey
+            Design Your Bespoke Journey
           </h1>
           <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-600 sm:text-base">
             Share your dates, party size, and aspirations. Every inquiry is

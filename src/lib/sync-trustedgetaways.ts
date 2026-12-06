@@ -36,6 +36,29 @@ interface ExtractedCard {
   rawText: string;
 }
 
+export type SyncPartStatus =
+  | "pending"
+  | "syncing"
+  | "updated"
+  | "unchanged"
+  | "created"
+  | "error";
+
+export interface SyncProgressEvent {
+  type: "stage" | "package" | "complete" | "error";
+  stage: "init" | "fetching" | "syncing" | "cleanup" | "complete" | "error";
+  message: string;
+  current: number;
+  total: number;
+  percent: number;
+  packageSlug?: string;
+  packageTitle?: string;
+  homeStatus?: SyncPartStatus;
+  detailStatus?: SyncPartStatus;
+  changedFields?: string[];
+  result?: SyncResult;
+}
+
 export interface SyncResult {
   logId: string;
   syncScope: "ALL" | "PACKAGE";
@@ -45,7 +68,193 @@ export interface SyncResult {
   packagesFound: number;
   packagesSynced: number;
   imagesDownloaded: number;
+  updatedSlugs?: string[];
+  homeUpdatedCount?: number;
+  detailUpdatedCount?: number;
+  createdCount?: number;
+  unchangedCount?: number;
   message: string;
+}
+
+function dedupeSyncFlightSegments(
+  segments: FlightSegmentDetail[]
+): FlightSegmentDetail[] {
+  const result: FlightSegmentDetail[] = [];
+  for (const dir of ["onward", "return"] as const) {
+    const raw = segments.filter((s) => s.direction === dir);
+    const complete = raw.filter(
+      (s) => Boolean(s.depTime?.trim()) && Boolean(s.arrTime?.trim())
+    );
+    const pool = complete.length > 0 ? complete : raw;
+    const seen = new Set<string>();
+    for (const seg of pool) {
+      const key = `${seg.legOrder ?? 1}|${seg.fromLabel}|${seg.toLabel}|${seg.flightNo}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(seg);
+      }
+    }
+  }
+  return result.sort((a, b) => (a.legOrder ?? 1) - (b.legOrder ?? 1));
+}
+
+function stableJsonEqual(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+interface ExistingComparablePackage {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  planTier: string | null;
+  exCities: string[];
+  routeLabel: string | null;
+  travelWindow: string | null;
+  flightInfo: string | null;
+  hotelTier: string | null;
+  seatsLeft: number;
+  seatsTotal: number;
+  badges: string[];
+  hasMultiplePlans: boolean;
+  pricePerGuest: number;
+  heroImage: string;
+  highlights: string[];
+  inclusions: string[];
+  detailData: unknown;
+}
+
+function detectPackageChanges(
+  existing: ExistingComparablePackage | null,
+  nextPayload: {
+    title: string;
+    subtitle: string;
+    planTier: string;
+    exCities: string[];
+    routeLabel: string;
+    travelWindow: string;
+    flightInfo: string;
+    hotelTier: string;
+    seatsLeft: number;
+    seatsTotal: number;
+    badges: string[];
+    hasMultiplePlans: boolean;
+    pricePerGuest: number;
+    heroImage: string;
+    highlights: string[];
+    inclusions: string[];
+    detailData: PackageDetailData | null;
+  }
+): {
+  isNew: boolean;
+  homeStatus: SyncPartStatus;
+  detailStatus: SyncPartStatus;
+  changedFields: string[];
+} {
+  if (!existing) {
+    return {
+      isNew: true,
+      homeStatus: "created",
+      detailStatus: "created",
+      changedFields: ["New package & detail/plan pages added"],
+    };
+  }
+
+  const changedFields: string[] = [];
+  let homeChanged = false;
+  let detailChanged = false;
+
+  if (existing.pricePerGuest !== nextPayload.pricePerGuest) {
+    homeChanged = true;
+    changedFields.push(
+      `Home Price (₹${existing.pricePerGuest.toLocaleString("en-IN")} → ₹${nextPayload.pricePerGuest.toLocaleString("en-IN")})`
+    );
+  }
+  if (
+    existing.seatsLeft !== nextPayload.seatsLeft ||
+    existing.seatsTotal !== nextPayload.seatsTotal
+  ) {
+    homeChanged = true;
+    changedFields.push(
+      `Home Seats (${existing.seatsLeft}/${existing.seatsTotal} → ${nextPayload.seatsLeft}/${nextPayload.seatsTotal})`
+    );
+  }
+  if (
+    existing.title !== nextPayload.title ||
+    existing.subtitle !== nextPayload.subtitle ||
+    (existing.planTier ?? "") !== nextPayload.planTier ||
+    (existing.travelWindow ?? "") !== nextPayload.travelWindow ||
+    (existing.flightInfo ?? "") !== nextPayload.flightInfo ||
+    (existing.hotelTier ?? "") !== nextPayload.hotelTier ||
+    existing.hasMultiplePlans !== nextPayload.hasMultiplePlans ||
+    existing.heroImage !== nextPayload.heroImage ||
+    !stableJsonEqual(existing.badges, nextPayload.badges) ||
+    !stableJsonEqual(existing.exCities, nextPayload.exCities)
+  ) {
+    homeChanged = true;
+    changedFields.push("Home Card Info");
+  }
+
+  const prevDetail = (existing.detailData ?? null) as PackageDetailData | null;
+  const nextDetail = nextPayload.detailData;
+
+  if (!prevDetail && nextDetail) {
+    detailChanged = true;
+    changedFields.push("Full Detail & Plan Data");
+  } else if (prevDetail && nextDetail) {
+    if (!stableJsonEqual(prevDetail.plans, nextDetail.plans)) {
+      detailChanged = true;
+      changedFields.push("Plan Tiers & Pricing");
+    }
+    if (!stableJsonEqual(prevDetail.departureDates, nextDetail.departureDates)) {
+      detailChanged = true;
+      changedFields.push("Departure Dates & Seats");
+    }
+    if (!stableJsonEqual(prevDetail.flightSegments, nextDetail.flightSegments)) {
+      detailChanged = true;
+      changedFields.push("Flight Segments");
+    }
+    if (!stableJsonEqual(prevDetail.hotels, nextDetail.hotels)) {
+      detailChanged = true;
+      changedFields.push("Hotels");
+    }
+    if (
+      !stableJsonEqual(prevDetail.pickupOptions, nextDetail.pickupOptions) ||
+      !stableJsonEqual(prevDetail.connectingCabs, nextDetail.connectingCabs)
+    ) {
+      detailChanged = true;
+      changedFields.push("Connecting Cities");
+    }
+    if (!stableJsonEqual(prevDetail.addons, nextDetail.addons)) {
+      detailChanged = true;
+      changedFields.push("Optional Add-ons");
+    }
+    if (!stableJsonEqual(prevDetail.itineraryDays, nextDetail.itineraryDays)) {
+      detailChanged = true;
+      changedFields.push("Day-by-Day Itinerary");
+    }
+    if (
+      !stableJsonEqual(prevDetail.inclusions, nextDetail.inclusions) ||
+      !stableJsonEqual(prevDetail.exclusions, nextDetail.exclusions) ||
+      !stableJsonEqual(prevDetail.sightseeingList, nextDetail.sightseeingList)
+    ) {
+      detailChanged = true;
+      changedFields.push("Inclusions & Sightseeing");
+    }
+  } else if (
+    !stableJsonEqual(existing.highlights, nextPayload.highlights) ||
+    !stableJsonEqual(existing.inclusions, nextPayload.inclusions)
+  ) {
+    detailChanged = true;
+    changedFields.push("Highlights & Inclusions");
+  }
+
+  return {
+    isNew: false,
+    homeStatus: homeChanged ? "updated" : "unchanged",
+    detailStatus: detailChanged ? "updated" : "unchanged",
+    changedFields,
+  };
 }
 
 async function resolveBrowserExecutable(): Promise<string> {
@@ -71,7 +280,7 @@ function slugify(input: string): string {
 }
 
 function normalizeLabel(text: string): string {
-  return text.replace(/Trusted/gi, "Signature");
+  return text.replace(/Signature\s+(Combo|Saver|Popular|Premium)/gi, "Trusted $1");
 }
 
 function inferDestinationMeta(text: string): {
@@ -133,6 +342,70 @@ function inferDestinationMeta(text: string): {
       name: "Sri Lanka",
       region: "Indian Ocean",
       fallbackImage: "/images/dest-srilanka.jpg",
+    };
+  }
+  if (lower.includes("vietnam") || lower.includes("hanoi") || lower.includes("da nang") || lower.includes("phu quoc")) {
+    return {
+      slug: "vietnam",
+      name: "Vietnam",
+      region: "Southeast Asia",
+      fallbackImage: "/images/dest-thailand.jpg",
+    };
+  }
+  if (lower.includes("maldives") || lower.includes("male")) {
+    return {
+      slug: "maldives",
+      name: "Maldives",
+      region: "Indian Ocean",
+      fallbackImage: "/images/dest-bali.jpg",
+    };
+  }
+  if (lower.includes("dubai") || lower.includes("abu dhabi") || lower.includes("uae")) {
+    return {
+      slug: "dubai",
+      name: "Dubai",
+      region: "Middle East",
+      fallbackImage: "/images/dest-singapore.jpg",
+    };
+  }
+  if (lower.includes("malaysia") || lower.includes("kuala lumpur") || lower.includes("langkawi")) {
+    return {
+      slug: "malaysia",
+      name: "Malaysia",
+      region: "Southeast Asia",
+      fallbackImage: "/images/dest-singapore.jpg",
+    };
+  }
+  if (lower.includes("mauritius")) {
+    return {
+      slug: "mauritius",
+      name: "Mauritius",
+      region: "Indian Ocean",
+      fallbackImage: "/images/dest-bali.jpg",
+    };
+  }
+  if (lower.includes("bhutan") || lower.includes("paro") || lower.includes("thimphu")) {
+    return {
+      slug: "bhutan",
+      name: "Bhutan",
+      region: "Himalayas",
+      fallbackImage: "/images/dest-ladakh.jpg",
+    };
+  }
+  if (lower.includes("ladakh") || lower.includes("leh")) {
+    return {
+      slug: "ladakh-himalayas",
+      name: "Ladakh & Himalayas",
+      region: "North India",
+      fallbackImage: "/images/dest-ladakh.jpg",
+    };
+  }
+  if (lower.includes("jaipur") || lower.includes("udaipur") || lower.includes("rajasthan")) {
+    return {
+      slug: "udaipur-mewar",
+      name: "Rajasthan",
+      region: "North India",
+      fallbackImage: "/images/hero-udaipur.jpg",
     };
   }
   return {
@@ -219,21 +492,30 @@ function parseCardDetails(card: ExtractedCard) {
   let planTier = "Most Popular";
   if (planMatch) {
     const kind = planMatch[1].toLowerCase();
-    if (kind === "combo") planTier = "Signature Combo";
-    else if (kind === "saver") planTier = "Signature Saver";
+    if (kind === "combo") planTier = "Trusted Combo";
+    else if (kind === "saver") planTier = "Trusted Saver";
     else if (kind === "popular") planTier = "Most Popular";
     else if (kind === "premium") planTier = "Grand Luxury";
   } else if (pricePerGuest >= 90000) {
     planTier = "Grand Luxury";
   } else if (pricePerGuest <= 48000) {
-    planTier = "Signature Saver";
+    planTier = "Trusted Saver";
   }
 
-  const exCities: string[] = [];
-  if (/Ex\s*-\s*DEL|Delhi/i.test(full)) exCities.push("Ex-DEL");
-  if (/Ex\s*-\s*BOM|Mumbai/i.test(full)) exCities.push("Ex-BOM");
-  if (/Ex\s*-\s*BLR|Bangalore|Bengaluru/i.test(full)) exCities.push("Ex-BLR");
-  if (exCities.length === 0) exCities.push("Ex-DEL");
+  const exCitySet = new Set<string>();
+  const explicitExMatches = full.matchAll(/\bEx\s*-\s*([A-Z]{3})\b/gi);
+  for (const m of explicitExMatches) {
+    if (m[1]) exCitySet.add(`Ex-${m[1].toUpperCase()}`);
+  }
+  if (/Delhi/i.test(full)) exCitySet.add("Ex-DEL");
+  if (/Mumbai/i.test(full)) exCitySet.add("Ex-BOM");
+  if (/Bangalore|Bengaluru/i.test(full)) exCitySet.add("Ex-BLR");
+  if (/Chennai/i.test(full)) exCitySet.add("Ex-MAA");
+  if (/Hyderabad/i.test(full)) exCitySet.add("Ex-HYD");
+  if (/Kolkata/i.test(full)) exCitySet.add("Ex-CCU");
+  if (/Ahmedabad/i.test(full)) exCitySet.add("Ex-AMD");
+  if (/Kochi|Cochin/i.test(full)) exCitySet.add("Ex-COK");
+  const exCities = exCitySet.size > 0 ? Array.from(exCitySet) : ["Ex-DEL"];
 
   const destMeta = inferDestinationMeta(`${titleLine} ${routeLine}`);
   const category =
@@ -914,7 +1196,7 @@ async function buildPackageDetailData(params: {
       ? String(remotePkg.child_wob_age_label)
       : "Up to 9 Years",
     plans,
-    flightSegments,
+    flightSegments: dedupeSyncFlightSegments(flightSegments),
     hotels: baseHotelRes.hotels,
     departureDates,
     pickupOptions,
@@ -932,7 +1214,9 @@ async function buildPackageDetailData(params: {
   return { detailData, downloadedCount };
 }
 
-export async function syncTrustedGetaways(): Promise<SyncResult> {
+export async function syncTrustedGetaways(
+  onProgress?: (event: SyncProgressEvent) => void
+): Promise<SyncResult> {
   const log = await prisma.syncLog.create({
     data: {
       sourceUrl: SOURCE_URL,
@@ -941,11 +1225,29 @@ export async function syncTrustedGetaways(): Promise<SyncResult> {
     },
   });
 
+  onProgress?.({
+    type: "stage",
+    stage: "init",
+    message: "Connecting to live source catalog...",
+    current: 0,
+    total: 0,
+    percent: 4,
+  });
+
   try {
     const { restBase, restApiKey, cards } = await captureSourceSession(
       SOURCE_URL,
       true
     );
+
+    onProgress?.({
+      type: "stage",
+      stage: "fetching",
+      message: `Found ${cards.length} package(s) on source site. Loading plan & departure tables...`,
+      current: 0,
+      total: cards.length,
+      percent: 12,
+    });
 
     // Fetch bulk REST datasets when restBase & restApiKey were captured
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -978,11 +1280,33 @@ export async function syncTrustedGetaways(): Promise<SyncResult> {
 
     const imageCache = new Map<string, string>();
     const syncedExternalIds: string[] = [];
+    const updatedSlugs: string[] = [];
     let packagesSynced = 0;
     let imagesDownloaded = 0;
+    let homeUpdatedCount = 0;
+    let detailUpdatedCount = 0;
+    let createdCount = 0;
+    let unchangedCount = 0;
 
-    for (const card of cards) {
+    for (let idx = 0; idx < cards.length; idx++) {
+      const card = cards[idx];
       const parsed = parseCardDetails(card);
+      const total = cards.length;
+      const startPercent = Math.min(94, 14 + Math.round((idx / Math.max(1, total)) * 80));
+
+      onProgress?.({
+        type: "package",
+        stage: "syncing",
+        message: `Checking ${parsed.title} (${idx + 1}/${total})...`,
+        current: idx + 1,
+        total,
+        percent: startPercent,
+        packageSlug: parsed.slug,
+        packageTitle: parsed.title,
+        homeStatus: "syncing",
+        detailStatus: "syncing",
+        changedFields: [],
+      });
 
       const destination = await prisma.destination.upsert({
         where: { slug: parsed.destMeta.slug },
@@ -1112,19 +1436,90 @@ export async function syncTrustedGetaways(): Promise<SyncResult> {
         where: {
           OR: [{ externalId: parsed.externalId }, { slug: parsed.slug }],
         },
-        select: { id: true },
+        select: {
+          id: true,
+          slug: true,
+          title: true,
+          subtitle: true,
+          planTier: true,
+          exCities: true,
+          routeLabel: true,
+          travelWindow: true,
+          flightInfo: true,
+          hotelTier: true,
+          seatsLeft: true,
+          seatsTotal: true,
+          badges: true,
+          hasMultiplePlans: true,
+          pricePerGuest: true,
+          heroImage: true,
+          highlights: true,
+          inclusions: true,
+          detailData: true,
+        },
+      });
+
+      const diff = detectPackageChanges(existing, {
+        title: parsed.title,
+        subtitle: parsed.subtitle,
+        planTier: parsed.planTier,
+        exCities: parsed.exCities,
+        routeLabel: parsed.routeLabel,
+        travelWindow: parsed.travelWindow,
+        flightInfo: parsed.flightInfo,
+        hotelTier: parsed.hotelTier,
+        seatsLeft: parsed.seatsLeft,
+        seatsTotal: parsed.seatsTotal,
+        badges: parsed.badges,
+        hasMultiplePlans: parsed.hasMultiplePlans,
+        pricePerGuest: parsed.pricePerGuest,
+        heroImage: localHeroImage,
+        highlights: pkgPayload.highlights,
+        inclusions: pkgPayload.inclusions,
+        detailData,
       });
 
       if (existing) {
-        await prisma.package.update({
-          where: { id: existing.id },
-          data: pkgPayload,
-        });
+        if (diff.homeStatus === "updated" || diff.detailStatus === "updated") {
+          await prisma.package.update({
+            where: { id: existing.id },
+            data: pkgPayload,
+          });
+          updatedSlugs.push(parsed.slug);
+          if (diff.homeStatus === "updated") homeUpdatedCount += 1;
+          if (diff.detailStatus === "updated") detailUpdatedCount += 1;
+        } else {
+          await prisma.package.update({
+            where: { id: existing.id },
+            data: { lastSyncedAt: new Date() },
+          });
+          unchangedCount += 1;
+        }
       } else {
         await prisma.package.create({ data: pkgPayload });
+        createdCount += 1;
+        updatedSlugs.push(parsed.slug);
       }
       packagesSynced += 1;
       syncedExternalIds.push(parsed.externalId);
+
+      const donePercent = Math.min(96, 14 + Math.round(((idx + 1) / Math.max(1, total)) * 82));
+      onProgress?.({
+        type: "package",
+        stage: "syncing",
+        message:
+          diff.changedFields.length > 0
+            ? `Updated ${parsed.title}: ${diff.changedFields.join(", ")}`
+            : `Checked ${parsed.title} — no changes found`,
+        current: idx + 1,
+        total,
+        percent: donePercent,
+        packageSlug: parsed.slug,
+        packageTitle: parsed.title,
+        homeStatus: diff.homeStatus,
+        detailStatus: diff.detailStatus,
+        changedFields: diff.changedFields,
+      });
     }
 
     if (syncedExternalIds.length > 0) {
@@ -1138,7 +1533,7 @@ export async function syncTrustedGetaways(): Promise<SyncResult> {
       });
     }
 
-    const message = `Synced ${packagesSynced} packages (with full plans, flights, hotels & itineraries) and downloaded ${imagesDownloaded} images from ${SOURCE_URL}`;
+    const message = `Checked ${packagesSynced} packages: ${createdCount} new, ${homeUpdatedCount} home updated, ${detailUpdatedCount} detail/plan updated, ${unchangedCount} unchanged (${imagesDownloaded} images downloaded).`;
     await prisma.syncLog.update({
       where: { id: log.id },
       data: {
@@ -1151,15 +1546,32 @@ export async function syncTrustedGetaways(): Promise<SyncResult> {
       },
     });
 
-    return {
+    const result: SyncResult = {
       logId: log.id,
       syncScope: "ALL",
       status: "SUCCESS",
       packagesFound: cards.length,
       packagesSynced,
       imagesDownloaded,
+      updatedSlugs,
+      homeUpdatedCount,
+      detailUpdatedCount,
+      createdCount,
+      unchangedCount,
       message,
     };
+
+    onProgress?.({
+      type: "complete",
+      stage: "complete",
+      message,
+      current: cards.length,
+      total: cards.length,
+      percent: 100,
+      result,
+    });
+
+    return result;
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Unknown sync error";
@@ -1171,11 +1583,22 @@ export async function syncTrustedGetaways(): Promise<SyncResult> {
         finishedAt: new Date(),
       },
     });
+    onProgress?.({
+      type: "error",
+      stage: "error",
+      message,
+      current: 0,
+      total: 0,
+      percent: 100,
+    });
     throw error;
   }
 }
 
-export async function syncSinglePackage(identifier: string): Promise<SyncResult> {
+export async function syncSinglePackage(
+  identifier: string,
+  onProgress?: (event: SyncProgressEvent) => void
+): Promise<SyncResult> {
   const pkg = await prisma.package.findFirst({
     where: {
       OR: [
@@ -1191,13 +1614,23 @@ export async function syncSinglePackage(identifier: string): Promise<SyncResult>
       sourceUrl: true,
       sourceImageUrl: true,
       title: true,
+      subtitle: true,
+      planTier: true,
+      exCities: true,
       routeLabel: true,
+      travelWindow: true,
+      flightInfo: true,
       hotelTier: true,
+      seatsLeft: true,
+      seatsTotal: true,
+      badges: true,
+      hasMultiplePlans: true,
       durationDays: true,
       pricePerGuest: true,
       heroImage: true,
       highlights: true,
       inclusions: true,
+      detailData: true,
     },
   });
 
@@ -1220,11 +1653,38 @@ export async function syncSinglePackage(identifier: string): Promise<SyncResult>
     },
   });
 
+  onProgress?.({
+    type: "package",
+    stage: "syncing",
+    message: `Checking ${pkg.title} & its detail/plan page...`,
+    current: 1,
+    total: 1,
+    percent: 20,
+    packageSlug: pkg.slug,
+    packageTitle: pkg.title,
+    homeStatus: "syncing",
+    detailStatus: "syncing",
+    changedFields: [],
+  });
+
   try {
     const { restBase, restApiKey } = await captureSourceSession(targetUrl, false);
     if (!restBase || !restApiKey) {
       throw new Error("Could not resolve source REST API credentials.");
     }
+
+    onProgress?.({
+      type: "stage",
+      stage: "fetching",
+      message: `Comparing live detail & plan pricing for ${pkg.title}...`,
+      current: 1,
+      total: 1,
+      percent: 55,
+      packageSlug: pkg.slug,
+      packageTitle: pkg.title,
+      homeStatus: "syncing",
+      detailStatus: "syncing",
+    });
 
     const [remoteRows, allExperts, allCabPrices] = await Promise.all([
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1296,26 +1756,75 @@ export async function syncSinglePackage(identifier: string): Promise<SyncResult>
           }))
         : undefined;
 
-    await prisma.package.update({
-      where: { id: pkg.id },
-      data: {
-        lastSyncedAt: new Date(),
-        heroImage: localHeroImage,
-        hasMultiplePlans: d.plans.length > 1,
-        detailData: d as unknown as object,
-        ...(d.sightseeingList.length > 0
-          ? { highlights: d.sightseeingList.slice(0, 6) }
-          : {}),
-        ...(d.inclusions.length > 0 ? { inclusions: d.inclusions } : {}),
-        ...(simpleItinerary
-          ? { itinerary: simpleItinerary as unknown as object[] }
-          : {}),
-      },
+    const nextHighlights =
+      d.sightseeingList.length > 0 ? d.sightseeingList.slice(0, 6) : pkg.highlights;
+    const nextInclusions =
+      d.inclusions.length > 0 ? d.inclusions : pkg.inclusions;
+    const nextTitle = remotePkg.title
+      ? normalizeLabel(String(remotePkg.title))
+      : pkg.title;
+    const nextHasMultiplePlans = d.plans.length > 1;
+    const nextPricePerGuest = Number(
+      remotePkg.base_price ?? remotePkg.starting_price ?? pkg.pricePerGuest
+    );
+    const nextSeatsLeft =
+      d.departureDates
+        .filter((dt) => dt.status !== "closed" && dt.seatsLeft > 0)
+        .reduce((sum, dt) => sum + dt.seatsLeft, 0) || pkg.seatsLeft;
+
+    const diff = detectPackageChanges(pkg, {
+      title: nextTitle,
+      subtitle: pkg.subtitle,
+      planTier: pkg.planTier ?? "Most Popular",
+      exCities: pkg.exCities,
+      routeLabel: pkg.routeLabel ?? "",
+      travelWindow: pkg.travelWindow ?? "",
+      flightInfo: pkg.flightInfo ?? "",
+      hotelTier: pkg.hotelTier ?? "4 Star Hotels",
+      seatsLeft: nextSeatsLeft,
+      seatsTotal: pkg.seatsTotal,
+      badges: pkg.badges,
+      hasMultiplePlans: nextHasMultiplePlans,
+      pricePerGuest: nextPricePerGuest > 0 ? nextPricePerGuest : pkg.pricePerGuest,
+      heroImage: localHeroImage,
+      highlights: nextHighlights,
+      inclusions: nextInclusions,
+      detailData: d,
     });
+
+    if (diff.homeStatus === "updated" || diff.detailStatus === "updated") {
+      await prisma.package.update({
+        where: { id: pkg.id },
+        data: {
+          lastSyncedAt: new Date(),
+          title: nextTitle,
+          heroImage: localHeroImage,
+          seatsLeft: nextSeatsLeft,
+          pricePerGuest:
+            nextPricePerGuest > 0 ? nextPricePerGuest : pkg.pricePerGuest,
+          hasMultiplePlans: nextHasMultiplePlans,
+          detailData: d as unknown as object,
+          highlights: nextHighlights,
+          inclusions: nextInclusions,
+          ...(simpleItinerary
+            ? { itinerary: simpleItinerary as unknown as object[] }
+            : {}),
+        },
+      });
+    } else {
+      await prisma.package.update({
+        where: { id: pkg.id },
+        data: { lastSyncedAt: new Date() },
+      });
+    }
 
     const citiesCount =
       (d.pickupOptions?.length || 1) + (d.connectingCabs?.length || 0);
-    const message = `Synced details for ${pkg.title}: ${d.plans.length || 1} plan tier(s), ${d.departureDates.length} date(s), ${d.flightSegments.length} flight leg(s), ${citiesCount} city option(s), ${d.hotels.length} hotel(s), ${d.addons.length} add-on(s), ${d.itineraryDays.length} itinerary day(s).`;
+    const changeSummary =
+      diff.changedFields.length > 0
+        ? `Updated: ${diff.changedFields.join(", ")}`
+        : "No changes detected on home or detail/plan pages";
+    const message = `${pkg.title}: ${changeSummary}. (${d.plans.length || 1} plan(s), ${d.departureDates.length} date(s), ${d.flightSegments.length} flight leg(s), ${citiesCount} city option(s)).`;
 
     await prisma.syncLog.update({
       where: { id: log.id },
@@ -1329,7 +1838,7 @@ export async function syncSinglePackage(identifier: string): Promise<SyncResult>
       },
     });
 
-    return {
+    const result: SyncResult = {
       logId: log.id,
       syncScope: "PACKAGE",
       packageSlug: pkg.slug,
@@ -1338,8 +1847,45 @@ export async function syncSinglePackage(identifier: string): Promise<SyncResult>
       packagesFound: 1,
       packagesSynced: 1,
       imagesDownloaded,
+      updatedSlugs:
+        diff.homeStatus === "updated" || diff.detailStatus === "updated"
+          ? [pkg.slug]
+          : [],
+      homeUpdatedCount: diff.homeStatus === "updated" ? 1 : 0,
+      detailUpdatedCount: diff.detailStatus === "updated" ? 1 : 0,
+      createdCount: 0,
+      unchangedCount:
+        diff.homeStatus === "unchanged" && diff.detailStatus === "unchanged"
+          ? 1
+          : 0,
       message,
     };
+
+    onProgress?.({
+      type: "package",
+      stage: "syncing",
+      message,
+      current: 1,
+      total: 1,
+      percent: 100,
+      packageSlug: pkg.slug,
+      packageTitle: pkg.title,
+      homeStatus: diff.homeStatus,
+      detailStatus: diff.detailStatus,
+      changedFields: diff.changedFields,
+    });
+
+    onProgress?.({
+      type: "complete",
+      stage: "complete",
+      message,
+      current: 1,
+      total: 1,
+      percent: 100,
+      result,
+    });
+
+    return result;
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Single-package sync failed";
@@ -1350,6 +1896,18 @@ export async function syncSinglePackage(identifier: string): Promise<SyncResult>
         message,
         finishedAt: new Date(),
       },
+    });
+    onProgress?.({
+      type: "error",
+      stage: "error",
+      message,
+      current: 1,
+      total: 1,
+      percent: 100,
+      packageSlug: pkg.slug,
+      packageTitle: pkg.title,
+      homeStatus: "error",
+      detailStatus: "error",
     });
     throw error;
   }

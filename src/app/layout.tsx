@@ -2,6 +2,9 @@ import type { Metadata } from "next";
 import { Inter, Lora } from "next/font/google";
 import "./globals.css";
 import { SiteShell } from "@/components/SiteShell";
+import { getNavigationMenus } from "@/lib/queries";
+
+export const dynamic = "force-dynamic";
 
 const lora = Lora({
   variable: "--font-display",
@@ -19,14 +22,16 @@ const inter = Inter({
 export const metadata: Metadata = {
   title: "Elegant Journeys | Bespoke Escapes & Curated Luxury Travel",
   description:
-    "Bespoke luxury travel across Thailand, Japan, Bali, Kerala, Singapore, Sri Lanka, and India's finest heritage sanctuaries.",
+    "Bespoke luxury travel across curated escapes, handpicked stays, and transparent group & solo departures.",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const navMenus = await getNavigationMenus();
+
   return (
     <html
       lang="en"
@@ -38,7 +43,7 @@ export default function RootLayout({
         suppressHydrationWarning
         className="min-h-full flex flex-col bg-white text-slate-800"
       >
-        <SiteShell>{children}</SiteShell>
+        <SiteShell navMenus={navMenus}>{children}</SiteShell>
       </body>
     </html>
   );

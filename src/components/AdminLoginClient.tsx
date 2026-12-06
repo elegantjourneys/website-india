@@ -107,7 +107,7 @@ export function AdminLoginClient({
             </h1>
             <p className="mt-4 text-sm leading-relaxed text-slate-400">
               Manage confirmed fixed-departure packages, multi-plan pricing
-              tiers, 48-hour seat holds, connecting city transfers, and live
+              tiers, 24-hour seat holds, connecting city transfers, and live
               sync runs from one dark-and-light workspace.
             </p>
           </div>
@@ -117,7 +117,7 @@ export function AdminLoginClient({
               {
                 icon: CalendarCheck,
                 title: "Seat Holds & Lead Pipeline",
-                desc: "Track ₹1,000/seat 48h holds, UPI refs & guest status.",
+                desc: "Track ₹1,000/seat 24h holds, UPI refs & guest status.",
               },
               {
                 icon: RefreshCw,

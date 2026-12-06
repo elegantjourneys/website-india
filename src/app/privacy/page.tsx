@@ -10,7 +10,7 @@ export default function PrivacyPage() {
             Privacy &amp; Advertising Settings
           </h1>
           <p className="mt-3 text-sm text-slate-600">
-            How we safeguard your inquiry details, PostgreSQL dossier records,
+            How we safeguard your inquiry details, concierge dossier records,
             and communication preferences.
           </p>
         </div>
@@ -25,8 +25,8 @@ export default function PrivacyPage() {
             <p className="mt-2">
               Details submitted through our trip inquiry form (name, contact
               information, travel window, and preferences) are stored securely
-              in PostgreSQL solely to prepare your personalized travel proposal
-              and track your reference code.
+              solely to prepare your personalized travel proposal and track
+              your reference code.
             </p>
           </div>
           <div>

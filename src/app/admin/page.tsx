@@ -23,6 +23,7 @@ export default async function AdminPage() {
       subscribers={data.subscribers}
       reviewsCount={data.reviewsCount}
       journalCount={data.journalCount}
+      initialCommissionRule={data.commissionRule}
     />
   );
 }

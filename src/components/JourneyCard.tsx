@@ -22,8 +22,9 @@ export function JourneyCard({ pkg }: { pkg: PackageDTO }) {
   );
   const lowSeats = seatsLeft <= 10;
 
+  const targetPlan = pkg.startingPlanCode || "combo";
   const detailHref = pkg.hasMultiplePlans
-    ? `/journeys/${pkg.slug}?plan=combo`
+    ? `/journeys/${pkg.slug}?plan=${encodeURIComponent(targetPlan)}`
     : `/journeys/${pkg.slug}`;
 
   return (

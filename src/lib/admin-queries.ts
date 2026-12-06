@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { getSyncDashboardSnapshot } from "@/lib/sync-queries";
+import { getCommissionRule } from "@/lib/commission-server";
 
 export interface AdminInquiryItem {
   id: string;
@@ -35,8 +36,15 @@ export interface AdminSubscriberItem {
 }
 
 export async function getAdminDashboardData() {
-  const [syncSnapshot, inquiriesRows, destinationsRows, subscribersRows, reviewsCount, journalCount] =
-    await Promise.all([
+  const [
+    syncSnapshot,
+    inquiriesRows,
+    destinationsRows,
+    subscribersRows,
+    reviewsCount,
+    journalCount,
+    commissionRule,
+  ] = await Promise.all([
       getSyncDashboardSnapshot(),
       prisma.inquiry.findMany({
         orderBy: { createdAt: "desc" },
@@ -55,6 +63,7 @@ export async function getAdminDashboardData() {
       }),
       prisma.review.count(),
       prisma.journalArticle.count(),
+      getCommissionRule(),
     ]);
 
   const inquiries: AdminInquiryItem[] = inquiriesRows.map((i) => ({
@@ -102,5 +111,6 @@ export async function getAdminDashboardData() {
     subscribers,
     reviewsCount,
     journalCount,
+    commissionRule,
   };
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Calendar,
   CheckCircle2,
@@ -60,6 +60,13 @@ export function InquiryForm({
   const [packageSlug, setPackageSlug] = useState(initialPackageSlug);
   const [destinationSlug, setDestinationSlug] = useState(initialDestinationSlug);
   const [travelDate, setTravelDate] = useState("");
+  const travelDateInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (travelDateInputRef.current) {
+      travelDateInputRef.current.min = new Date().toISOString().slice(0, 10);
+    }
+  }, []);
   const [durationDays, setDurationDays] = useState("9");
   const [guestsCount, setGuestsCount] = useState("2");
   const [budgetTier, setBudgetTier] = useState(BUDGET_TIERS[1]);
@@ -160,9 +167,9 @@ export function InquiryForm({
                 Thank you, {createdRef.fullName}
               </h2>
               <p className="mx-auto mt-3 max-w-lg text-sm leading-relaxed text-slate-600">
-                Your bespoke journey brief has been saved in our PostgreSQL
-                concierge system. A senior travel architect will prepare an
-                initial route and palace availability check for{" "}
+                Your bespoke journey brief has been saved with our concierge
+                team. A senior travel specialist will prepare an initial
+                itinerary and availability check for{" "}
                 <span className="font-medium text-[#0B1B34]">
                   {createdRef.email}
                 </span>{" "}
@@ -210,7 +217,7 @@ export function InquiryForm({
                     required
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Victoria Sterling"
+                    placeholder="e.g. Aarav Sharma"
                     className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
                   />
                 </div>
@@ -223,7 +230,7 @@ export function InquiryForm({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="victoria@domain.com"
+                    placeholder="aarav.sharma@example.in"
                     className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
                   />
                 </div>
@@ -238,21 +245,33 @@ export function InquiryForm({
                     type="tel"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+44 7700 900077"
+                    placeholder="+91 98765 43210"
                     className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1.5 block text-xs font-semibold tracking-wider text-slate-700 uppercase">
+                  <label
+                    htmlFor="inquiry-travel-date"
+                    className="mb-1.5 block text-xs font-semibold tracking-wider text-slate-700 uppercase"
+                  >
                     Preferred Travel Window
                   </label>
                   <div className="relative">
-                    <Calendar className="pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-[#9C7936]" />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label="Open calendar"
+                      onClick={() => travelDateInputRef.current?.showPicker?.()}
+                      className="absolute top-3.5 left-3.5 text-[#9C7936] hover:text-[#0B1B34]"
+                    >
+                      <Calendar className="h-4 w-4" />
+                    </button>
                     <input
-                      type="text"
+                      ref={travelDateInputRef}
+                      id="inquiry-travel-date"
+                      type="date"
                       value={travelDate}
                       onChange={(e) => setTravelDate(e.target.value)}
-                      placeholder="e.g. November 2026"
                       className="w-full rounded-xl border border-slate-300 bg-white py-3 pr-4 pl-10 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
                     />
                   </div>

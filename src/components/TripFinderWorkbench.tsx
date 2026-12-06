@@ -67,24 +67,12 @@ const FROM_CITIES = [
 
 const PLAN_TIERS = [
   "All Plans",
-  "Signature Combo",
-  "Signature Saver",
+  "Trusted Combo",
+  "Trusted Saver",
   "Most Popular",
   "Grand Luxury",
 ];
 
-const QUICK_DESTINATIONS = [
-  { label: "All", slug: "All" },
-  { label: "Thailand", slug: "thailand" },
-  { label: "Japan", slug: "japan" },
-  { label: "Bali", slug: "bali" },
-  { label: "Kerala", slug: "kerala-backwaters" },
-  { label: "Singapore", slug: "singapore" },
-  { label: "Sri Lanka", slug: "sri-lanka" },
-  { label: "Rajasthan", slug: "udaipur-mewar" },
-];
-
-const EX_CITIES = ["Ex-BLR", "Ex-BOM", "Ex-DEL"];
 
 const CATEGORIES = [
   "All",
@@ -98,7 +86,7 @@ const CATEGORIES = [
 const GUARANTEES = [
   {
     icon: ShieldCheck,
-    title: "₹25,000 Cancellation Guarantee",
+    title: "Cancellation Guarantee",
     subtitle: "If we cancel or reschedule",
   },
   {
@@ -148,6 +136,41 @@ export function TripFinderWorkbench({
     "featured"
   );
   const [showMoreFilters, setShowMoreFilters] = useState(false);
+
+  const activeDestinations = useMemo(() => {
+    const slugsInPackages = new Set(packages.map((p) => p.destination.slug));
+    const filtered = destinations.filter((d) => slugsInPackages.has(d.slug));
+    if (filtered.length > 0) return filtered;
+    const seen = new Map<string, { slug: string; name: string }>();
+    for (const p of packages) {
+      if (!seen.has(p.destination.slug)) {
+        seen.set(p.destination.slug, {
+          slug: p.destination.slug,
+          name: p.destination.name,
+        });
+      }
+    }
+    return Array.from(seen.values());
+  }, [destinations, packages]);
+
+  const quickDestinations = useMemo(
+    () => [
+      { label: "All", slug: "All" },
+      ...activeDestinations.map((d) => ({ label: d.name, slug: d.slug })),
+    ],
+    [activeDestinations]
+  );
+
+  const availableExCities = useMemo(() => {
+    const citySet = new Set<string>();
+    for (const p of packages) {
+      for (const c of p.exCities ?? []) {
+        if (c.trim()) citySet.add(c.trim());
+      }
+    }
+    const sorted = Array.from(citySet).sort((a, b) => a.localeCompare(b));
+    return sorted.length > 0 ? sorted : ["Ex-BLR", "Ex-BOM", "Ex-DEL"];
+  }, [packages]);
 
   useEffect(() => {
     if (initialDestSlug !== "All" || initialCity !== "All") {
@@ -331,7 +354,7 @@ export function TripFinderWorkbench({
                 className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-3 text-sm font-medium text-slate-900 focus:border-[#1E3250] focus:bg-white focus:outline-none"
               >
                 <option value="All">Any destination</option>
-                {destinations.map((dest) => (
+                {activeDestinations.map((dest) => (
                   <option key={dest.slug} value={dest.slug}>
                     {dest.name}
                   </option>
@@ -456,7 +479,7 @@ export function TripFinderWorkbench({
               <span className="w-24 shrink-0 border-r border-slate-200 pr-3 text-xs font-medium text-slate-500">
                 Destination
               </span>
-              {QUICK_DESTINATIONS.map((dest) => (
+              {quickDestinations.map((dest) => (
                 <button
                   key={dest.slug}
                   type="button"
@@ -488,7 +511,7 @@ export function TripFinderWorkbench({
                 <span className="w-24 shrink-0 border-r border-slate-200 pr-3 text-xs font-medium text-slate-500">
                   Ex City
                 </span>
-                {EX_CITIES.map((city) => {
+                {availableExCities.map((city) => {
                   const active = exCity === city;
                   return (
                     <button
@@ -589,7 +612,7 @@ export function TripFinderWorkbench({
               No published departures match those exact filters
             </h3>
             <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-              Reset your filter selections or commission a custom itinerary with
+              Reset your filter selections or request a custom itinerary with
               our concierge team.
             </p>
             <button

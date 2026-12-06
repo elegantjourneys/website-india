@@ -30,12 +30,12 @@ export default function TermsPage() {
           </div>
           <div>
             <h2 className="font-editorial text-2xl font-semibold text-slate-900">
-              2. ₹25,000 Cancellation Guarantee
+              2. Cancellation Guarantee
             </h2>
             <p className="mt-2">
               If an operator-side cancellation or major schedule disruption
               occurs on a confirmed departure, eligible guests receive full
-              rebooking options or compensation up to ₹25,000 under our
+              rebooking options or applicable compensation under our
               guarantee policy.
             </p>
           </div>

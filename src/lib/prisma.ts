@@ -19,7 +19,8 @@ function isStaleDevClient(client: PrismaClient | undefined): boolean {
   const hasDetailData = models?.Package?.fields?.some(
     (f) => f.name === "detailData"
   );
-  return !hasSyncScope || !hasDetailData;
+  const hasCommissionRule = Boolean(models?.CommissionRule);
+  return !hasSyncScope || !hasDetailData || !hasCommissionRule;
 }
 
 const cachedClient = isStaleDevClient(globalForPrisma.prisma)

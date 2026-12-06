@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
   Building2,
@@ -21,8 +22,79 @@ import {
   XCircle,
 } from "lucide-react";
 import type { PackageSyncSummary, SyncLogItem } from "@/lib/sync-queries";
+import type { SyncPartStatus, SyncProgressEvent } from "@/lib/sync-trustedgetaways";
 
 export type { PackageSyncSummary, SyncLogItem };
+
+interface PackageLiveStatus {
+  slug: string;
+  title: string;
+  homeStatus: SyncPartStatus;
+  detailStatus: SyncPartStatus;
+  changedFields: string[];
+  message: string;
+}
+
+interface SyncProgressState {
+  running: boolean;
+  percent: number;
+  current: number;
+  total: number;
+  message: string;
+  homeUpdatedCount: number;
+  detailUpdatedCount: number;
+  createdCount: number;
+  unchangedCount: number;
+}
+
+function renderPartBadge(label: string, status: SyncPartStatus) {
+  if (status === "syncing") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+        {label}: Checking...
+      </span>
+    );
+  }
+  if (status === "updated") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+        <CheckCircle2 className="h-2.5 w-2.5" />
+        {label}: Updated
+      </span>
+    );
+  }
+  if (status === "created") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+        <CheckCircle2 className="h-2.5 w-2.5" />
+        {label}: New
+      </span>
+    );
+  }
+  if (status === "unchanged") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+        <CheckCircle2 className="h-2.5 w-2.5 text-slate-400" />
+        {label}: Up to Date
+      </span>
+    );
+  }
+  if (status === "error") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+        <XCircle className="h-2.5 w-2.5" />
+        {label}: Error
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-400">
+      <Clock className="h-2.5 w-2.5" />
+      {label}: Queued
+    </span>
+  );
+}
 
 function formatDuration(startedAt: string, finishedAt: string | null): string {
   if (!finishedAt) return "Running...";
@@ -41,6 +113,7 @@ export function SyncDashboardClient({
   initialPackages: PackageSyncSummary[];
   initialPackageCount: number;
 }) {
+  const router = useRouter();
   const [logs, setLogs] = useState<SyncLogItem[]>(initialLogs);
   const [packages, setPackages] =
     useState<PackageSyncSummary[]>(initialPackages);
@@ -61,6 +134,12 @@ export function SyncDashboardClient({
     type: "success" | "error";
     text: string;
   } | null>(null);
+  const [syncProgress, setSyncProgress] = useState<SyncProgressState | null>(
+    null
+  );
+  const [liveStatuses, setLiveStatuses] = useState<
+    Record<string, PackageLiveStatus>
+  >({});
 
   async function refreshSnapshot() {
     const listRes = await fetch("/api/sync");
@@ -72,34 +151,205 @@ export function SyncDashboardClient({
     }
   }
 
+  function applyProgressEvent(ev: SyncProgressEvent) {
+    if (ev.packageSlug) {
+      const slug = ev.packageSlug;
+      setLiveStatuses((prev) => ({
+        ...prev,
+        [slug]: {
+          slug,
+          title: ev.packageTitle ?? prev[slug]?.title ?? slug,
+          homeStatus: ev.homeStatus ?? prev[slug]?.homeStatus ?? "syncing",
+          detailStatus: ev.detailStatus ?? prev[slug]?.detailStatus ?? "syncing",
+          changedFields: ev.changedFields ?? prev[slug]?.changedFields ?? [],
+          message: ev.message,
+        },
+      }));
+    }
+
+    setSyncProgress((prev) => {
+      const next = {
+        running: ev.type !== "complete" && ev.type !== "error",
+        percent: ev.percent ?? prev?.percent ?? 0,
+        current: ev.current ?? prev?.current ?? 0,
+        total: ev.total ?? prev?.total ?? 0,
+        message: ev.message,
+        homeUpdatedCount: prev?.homeUpdatedCount ?? 0,
+        detailUpdatedCount: prev?.detailUpdatedCount ?? 0,
+        createdCount: prev?.createdCount ?? 0,
+        unchangedCount: prev?.unchangedCount ?? 0,
+      };
+      if (ev.type === "complete" && ev.result) {
+        next.homeUpdatedCount = ev.result.homeUpdatedCount ?? 0;
+        next.detailUpdatedCount = ev.result.detailUpdatedCount ?? 0;
+        next.createdCount = ev.result.createdCount ?? 0;
+        next.unchangedCount = ev.result.unchangedCount ?? 0;
+      }
+      return next;
+    });
+
+    if (ev.type === "complete" && ev.result) {
+      setFeedback({
+        type: "success",
+        text: ev.result.message,
+      });
+    } else if (ev.type === "error") {
+      setFeedback({
+        type: "error",
+        text: ev.message || "Unable to complete sync.",
+      });
+    }
+  }
+
   async function handleRunSync(packageSlug?: string) {
     const targetKey = packageSlug ?? "__ALL__";
     setSyncingTarget(targetKey);
     setFeedback(null);
+
+    if (packageSlug) {
+      const targetPkg = packages.find((p) => p.slug === packageSlug);
+      setLiveStatuses((prev) => ({
+        ...prev,
+        [packageSlug]: {
+          slug: packageSlug,
+          title: targetPkg?.title ?? packageSlug,
+          homeStatus: "syncing",
+          detailStatus: "syncing",
+          changedFields: [],
+          message: `Checking ${targetPkg?.title ?? packageSlug}...`,
+        },
+      }));
+      setSyncProgress({
+        running: true,
+        percent: 8,
+        current: 0,
+        total: 1,
+        message: `Checking ${targetPkg?.title ?? packageSlug} for changes...`,
+        homeUpdatedCount: 0,
+        detailUpdatedCount: 0,
+        createdCount: 0,
+        unchangedCount: 0,
+      });
+    } else {
+      const queuedMap: Record<string, PackageLiveStatus> = {};
+      for (const p of packages) {
+        queuedMap[p.slug] = {
+          slug: p.slug,
+          title: p.title,
+          homeStatus: "pending",
+          detailStatus: "pending",
+          changedFields: [],
+          message: "Queued for inspection...",
+        };
+      }
+      setLiveStatuses(queuedMap);
+      setSyncProgress({
+        running: true,
+        percent: 4,
+        current: 0,
+        total: packages.length,
+        message: "Connecting to live source catalog...",
+        homeUpdatedCount: 0,
+        detailUpdatedCount: 0,
+        createdCount: 0,
+        unchangedCount: 0,
+      });
+    }
+
     try {
       const res = await fetch("/api/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: packageSlug ? JSON.stringify({ packageSlug }) : undefined,
+        body: JSON.stringify({
+          ...(packageSlug ? { packageSlug } : {}),
+          stream: true,
+        }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setFeedback({
-          type: "error",
-          text: data.error ?? "Unable to complete sync.",
-        });
+
+      const contentType = res.headers.get("content-type") ?? "";
+      if (res.body && contentType.includes("application/x-ndjson")) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed) continue;
+            try {
+              const ev = JSON.parse(trimmed) as SyncProgressEvent;
+              applyProgressEvent(ev);
+            } catch {
+              // ignore malformed chunk
+            }
+          }
+        }
+        if (buffer.trim()) {
+          try {
+            const ev = JSON.parse(buffer.trim()) as SyncProgressEvent;
+            applyProgressEvent(ev);
+          } catch {
+            // ignore trailing chunk
+          }
+        }
       } else {
-        setFeedback({
-          type: "success",
-          text: data.result.message,
-        });
+        const data = await res.json();
+        if (!res.ok) {
+          setFeedback({
+            type: "error",
+            text: data.error ?? "Unable to complete sync.",
+          });
+          setSyncProgress((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  running: false,
+                  percent: 100,
+                  message: data.error ?? "Sync failed.",
+                }
+              : null
+          );
+        } else {
+          setFeedback({
+            type: "success",
+            text: data.result.message,
+          });
+          setSyncProgress({
+            running: false,
+            percent: 100,
+            current: data.result.packagesSynced ?? 0,
+            total: data.result.packagesFound ?? 0,
+            message: data.result.message,
+            homeUpdatedCount: data.result.homeUpdatedCount ?? 0,
+            detailUpdatedCount: data.result.detailUpdatedCount ?? 0,
+            createdCount: data.result.createdCount ?? 0,
+            unchangedCount: data.result.unchangedCount ?? 0,
+          });
+        }
       }
+
       await refreshSnapshot();
+      router.refresh();
     } catch {
       setFeedback({
         type: "error",
         text: "Network error while triggering package sync.",
       });
+      setSyncProgress((prev) =>
+        prev
+          ? {
+              ...prev,
+              running: false,
+              percent: 100,
+              message: "Network error while triggering package sync.",
+            }
+          : null
+      );
     } finally {
       setSyncingTarget(null);
     }
@@ -238,6 +488,105 @@ export function SyncDashboardClient({
         </button>
       </div>
 
+      {syncProgress && (
+        <div
+          id="sync-progress-panel"
+          className="overflow-hidden rounded-3xl border border-blue-200 bg-white shadow-sm"
+        >
+          <div className="border-b border-slate-100 bg-gradient-to-r from-slate-900 to-[#162742] px-6 py-5 text-white">
+            <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+              <div className="flex items-center gap-2.5">
+                {syncProgress.running ? (
+                  <Loader2 className="h-5 w-5 animate-spin text-amber-300" />
+                ) : (
+                  <CheckCircle2 className="h-5 w-5 text-emerald-400" />
+                )}
+                <div>
+                  <h3 className="font-editorial text-xl font-semibold text-white">
+                    {syncProgress.running
+                      ? "Live Package & Detail/Plan Sync Progress"
+                      : "Latest Sync Check Summary"}
+                  </h3>
+                  <p className="text-xs text-slate-300">
+                    {syncProgress.message}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <span className="rounded-full bg-white/15 px-3 py-1 text-xs font-semibold tabular-nums">
+                  {syncProgress.total > 0
+                    ? `${syncProgress.current} / ${syncProgress.total} packages`
+                    : "Initializing"}
+                </span>
+                <span className="text-lg font-bold text-amber-300 tabular-nums">
+                  {syncProgress.percent}%
+                </span>
+              </div>
+            </div>
+
+            {/* Progress Bar */}
+            <div className="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-white/15">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  syncProgress.running
+                    ? "bg-gradient-to-r from-amber-400 via-blue-400 to-emerald-400"
+                    : "bg-emerald-400"
+                }`}
+                style={{ width: `${Math.max(2, syncProgress.percent)}%` }}
+              />
+            </div>
+
+            {!syncProgress.running && (
+              <div className="mt-3 flex flex-wrap gap-2 text-[11px] font-semibold">
+                <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-emerald-200">
+                  Home Updated: {syncProgress.homeUpdatedCount}
+                </span>
+                <span className="rounded-full bg-blue-500/20 px-2.5 py-0.5 text-blue-200">
+                  Details/Plans Updated: {syncProgress.detailUpdatedCount}
+                </span>
+                <span className="rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-indigo-200">
+                  Created: {syncProgress.createdCount}
+                </span>
+                <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-slate-200">
+                  Up to Date: {syncProgress.unchangedCount}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {Object.keys(liveStatuses).length > 0 && (
+            <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto bg-slate-50/50">
+              {Object.values(liveStatuses).map((item) => (
+                <div
+                  key={item.slug}
+                  className="flex flex-col justify-between gap-2 px-6 py-3 sm:flex-row sm:items-center"
+                >
+                  <div className="min-w-0">
+                    <Link
+                      href={`/journeys/${item.slug}`}
+                      className="text-xs font-semibold text-slate-900 hover:text-blue-700"
+                    >
+                      {item.title}
+                    </Link>
+                    <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                      {item.changedFields.length > 0
+                        ? `Updated: ${item.changedFields.join(" · ")}`
+                        : item.message}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {renderPartBadge("Home", item.homeStatus)}
+                    {renderPartBadge("Detail/Plans", item.detailStatus)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {feedback && (
         <div
           className={`flex items-start gap-3 rounded-2xl border p-4 text-sm ${
@@ -349,6 +698,42 @@ export function SyncDashboardClient({
                           {pkg.destinationName}
                         </span>
                       </div>
+
+                      {/* Live Home & Detail/Plan Sync Status */}
+                      {(() => {
+                        const live = liveStatuses[pkg.slug];
+                        if (live) {
+                          return (
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                              {renderPartBadge("Home Page", live.homeStatus)}
+                              {renderPartBadge(
+                                "Detail & Plan Page",
+                                live.detailStatus
+                              )}
+                              {live.changedFields.length > 0 && (
+                                <span className="text-[11px] font-medium text-emerald-700">
+                                  Updated: {live.changedFields.join(", ")}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                              <CheckCircle2 className="h-2.5 w-2.5 text-emerald-600" />
+                              Home Page: {pkg.lastSyncedAt ? "Synced" : "Pending"}
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                              <CheckCircle2 className="h-2.5 w-2.5 text-blue-600" />
+                              Detail &amp; Plan Page:{" "}
+                              {pkg.datesCount > 0 || pkg.flightsCount > 0 || pkg.plansCount > 0
+                                ? "Synced"
+                                : "Pending"}
+                            </span>
+                          </div>
+                        );
+                      })()}
 
                       {/* Synced Detail/Plan Coverage Badges */}
                       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">

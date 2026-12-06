@@ -6,6 +6,13 @@ import {
   type ItineraryDay,
 } from "@/data/catalog";
 import { prisma } from "@/lib/prisma";
+import { getCommissionRule } from "@/lib/commission-server";
+import {
+  applyCommissionToDetailData,
+  calculateCommissionBreakdown,
+  resolveStartingOffer,
+  type CommissionRuleDTO,
+} from "@/lib/commission";
 import type { PackageDetailData } from "@/types/package-detail";
 
 export interface DestinationDTO {
@@ -30,6 +37,7 @@ export interface PackageDTO {
   subtitle: string;
   category: string;
   planTier: string;
+  startingPlanCode?: string | null;
   exCities: string[];
   routeLabel: string;
   travelWindow: string;
@@ -137,6 +145,111 @@ function mapFallbackPackages(): PackageDTO[] {
   });
 }
 
+interface RawDbPackageRow {
+  id: string;
+  slug: string;
+  externalId: string | null;
+  title: string;
+  subtitle: string;
+  category: string;
+  planTier: string | null;
+  exCities: string[];
+  routeLabel: string | null;
+  travelWindow: string | null;
+  flightInfo: string | null;
+  moreCitiesCount: number;
+  hotelTier: string | null;
+  mealPlan: string | null;
+  sightseeingTag: string | null;
+  seatsLeft: number;
+  seatsTotal: number;
+  seatDates: string | null;
+  badges: string[];
+  hasMultiplePlans: boolean;
+  emiAvailable: boolean;
+  durationDays: number;
+  pricePerGuest: number;
+  groupType: string;
+  rating: number;
+  reviewCount: number;
+  featured: boolean;
+  heroImage: string;
+  galleryImages: string[];
+  highlights: string[];
+  inclusions: string[];
+  itinerary: unknown;
+  detailData: unknown;
+  overview: string;
+  destination: {
+    slug: string;
+    name: string;
+    region: string;
+  };
+}
+
+function hydratePackageRecord(
+  p: RawDbPackageRow,
+  commissionRule: CommissionRuleDTO,
+  todayIso: string
+): PackageDTO {
+  const rawDetail = (p.detailData ?? null) as unknown as PackageDetailData | null;
+  const commissionedDetail = applyCommissionToDetailData(
+    rawDetail,
+    p.pricePerGuest,
+    commissionRule
+  );
+  const fallbackCommissionedPrice = calculateCommissionBreakdown(
+    p.pricePerGuest,
+    commissionRule
+  ).finalPrice;
+  const startingOffer = resolveStartingOffer(
+    commissionedDetail,
+    fallbackCommissionedPrice,
+    p.planTier ?? "Most Popular",
+    undefined,
+    todayIso
+  );
+
+  return {
+    id: p.id,
+    slug: p.slug,
+    externalId: p.externalId ?? null,
+    title: p.title,
+    subtitle: p.subtitle,
+    category: p.category,
+    planTier: startingOffer.planName,
+    startingPlanCode: startingOffer.planCode,
+    exCities: Array.isArray(p.exCities) ? p.exCities : [],
+    routeLabel: p.routeLabel ?? "",
+    travelWindow: p.travelWindow ?? "",
+    flightInfo: p.flightInfo ?? "",
+    moreCitiesCount: p.moreCitiesCount ?? 0,
+    hotelTier: p.hotelTier ?? "4 Star Hotels",
+    mealPlan: p.mealPlan ?? null,
+    sightseeingTag: p.sightseeingTag ?? null,
+    seatsLeft: p.seatsLeft ?? 20,
+    seatsTotal: p.seatsTotal ?? 40,
+    seatDates: p.seatDates ?? null,
+    badges: Array.isArray(p.badges) ? p.badges : [],
+    hasMultiplePlans: Boolean(p.hasMultiplePlans),
+    emiAvailable: Boolean(p.emiAvailable),
+    durationDays: p.durationDays,
+    pricePerGuest: startingOffer.pricePerPerson,
+    groupType: p.groupType,
+    rating: p.rating,
+    reviewCount: p.reviewCount,
+    featured: p.featured,
+    heroImage: p.heroImage,
+    galleryImages: p.galleryImages,
+    highlights: p.highlights,
+    inclusions: p.inclusions,
+    itinerary: (Array.isArray(p.itinerary) ? p.itinerary : []) as unknown as ItineraryDay[],
+    detailData: commissionedDetail,
+    overview: p.overview,
+    destination: p.destination,
+  };
+}
+
 export async function getDestinations(): Promise<{
   items: DestinationDTO[];
   fromDatabase: boolean;
@@ -189,6 +302,8 @@ export async function getPackages(filters?: {
   const destination = filters?.destination?.trim();
   const q = filters?.q?.trim().toLowerCase();
 
+  const commissionRule = await getCommissionRule();
+
   try {
     const rows = await prisma.package.findMany({
       where: {
@@ -221,45 +336,18 @@ export async function getPackages(filters?: {
     if (rows.length > 0 || category || destination || q) {
       const dbCount = await prisma.package.count();
       if (dbCount > 0) {
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const hydrated = rows.map((p) =>
+          hydratePackageRecord(p, commissionRule, todayIso)
+        );
+        hydrated.sort(
+          (a, b) =>
+            Number(b.featured) - Number(a.featured) ||
+            a.pricePerGuest - b.pricePerGuest
+        );
         return {
           fromDatabase: true,
-          items: rows.map((p) => ({
-            id: p.id,
-            slug: p.slug,
-            externalId: p.externalId ?? null,
-            title: p.title,
-            subtitle: p.subtitle,
-            category: p.category,
-            planTier: p.planTier ?? "Most Popular",
-            exCities: Array.isArray(p.exCities) ? p.exCities : [],
-            routeLabel: p.routeLabel ?? "",
-            travelWindow: p.travelWindow ?? "",
-            flightInfo: p.flightInfo ?? "",
-            moreCitiesCount: p.moreCitiesCount ?? 0,
-            hotelTier: p.hotelTier ?? "4 Star Hotels",
-            mealPlan: p.mealPlan ?? null,
-            sightseeingTag: p.sightseeingTag ?? null,
-            seatsLeft: p.seatsLeft ?? 20,
-            seatsTotal: p.seatsTotal ?? 40,
-            seatDates: p.seatDates ?? null,
-            badges: Array.isArray(p.badges) ? p.badges : [],
-            hasMultiplePlans: Boolean(p.hasMultiplePlans),
-            emiAvailable: Boolean(p.emiAvailable),
-            durationDays: p.durationDays,
-            pricePerGuest: p.pricePerGuest,
-            groupType: p.groupType,
-            rating: p.rating,
-            reviewCount: p.reviewCount,
-            featured: p.featured,
-            heroImage: p.heroImage,
-            galleryImages: p.galleryImages,
-            highlights: p.highlights,
-            inclusions: p.inclusions,
-            itinerary: (Array.isArray(p.itinerary) ? p.itinerary : []) as unknown as ItineraryDay[],
-            detailData: (p.detailData ?? null) as unknown as PackageDetailData | null,
-            overview: p.overview,
-            destination: p.destination,
-          })),
+          items: hydrated,
         };
       }
     }
@@ -289,7 +377,21 @@ export async function getPackages(filters?: {
     );
   }
 
-  return { fromDatabase: false, items };
+  return {
+    fromDatabase: false,
+    items: items.map((p) => ({
+      ...p,
+      pricePerGuest: calculateCommissionBreakdown(
+        p.pricePerGuest,
+        commissionRule
+      ).finalPrice,
+      detailData: applyCommissionToDetailData(
+        p.detailData,
+        p.pricePerGuest,
+        commissionRule
+      ),
+    })),
+  };
 }
 
 export async function getPackageBySlug(slugOrExternalId: string): Promise<{
@@ -297,6 +399,8 @@ export async function getPackageBySlug(slugOrExternalId: string): Promise<{
   reviews: ReviewDTO[];
   fromDatabase: boolean;
 }> {
+  const commissionRule = await getCommissionRule();
+
   try {
     const pkg = await prisma.package.findFirst({
       where: {
@@ -309,45 +413,10 @@ export async function getPackageBySlug(slugOrExternalId: string): Promise<{
     });
 
     if (pkg) {
+      const todayIso = new Date().toISOString().slice(0, 10);
       return {
         fromDatabase: true,
-        item: {
-          id: pkg.id,
-          slug: pkg.slug,
-          externalId: pkg.externalId ?? null,
-          title: pkg.title,
-          subtitle: pkg.subtitle,
-          category: pkg.category,
-          planTier: pkg.planTier ?? "Most Popular",
-          exCities: Array.isArray(pkg.exCities) ? pkg.exCities : [],
-          routeLabel: pkg.routeLabel ?? "",
-          travelWindow: pkg.travelWindow ?? "",
-          flightInfo: pkg.flightInfo ?? "",
-          moreCitiesCount: pkg.moreCitiesCount ?? 0,
-          hotelTier: pkg.hotelTier ?? "4 Star Hotels",
-          mealPlan: pkg.mealPlan ?? null,
-          sightseeingTag: pkg.sightseeingTag ?? null,
-          seatsLeft: pkg.seatsLeft ?? 20,
-          seatsTotal: pkg.seatsTotal ?? 40,
-          seatDates: pkg.seatDates ?? null,
-          badges: Array.isArray(pkg.badges) ? pkg.badges : [],
-          hasMultiplePlans: Boolean(pkg.hasMultiplePlans),
-          emiAvailable: Boolean(pkg.emiAvailable),
-          durationDays: pkg.durationDays,
-          pricePerGuest: pkg.pricePerGuest,
-          groupType: pkg.groupType,
-          rating: pkg.rating,
-          reviewCount: pkg.reviewCount,
-          featured: pkg.featured,
-          heroImage: pkg.heroImage,
-          galleryImages: pkg.galleryImages,
-          highlights: pkg.highlights,
-          inclusions: pkg.inclusions,
-          itinerary: (Array.isArray(pkg.itinerary) ? pkg.itinerary : []) as unknown as ItineraryDay[],
-          detailData: (pkg.detailData ?? null) as unknown as PackageDetailData | null,
-          overview: pkg.overview,
-          destination: pkg.destination,
-        },
+        item: hydratePackageRecord(pkg, commissionRule, todayIso),
         reviews: pkg.reviews.map((r) => ({
           id: r.id,
           guestName: r.guestName,
@@ -365,10 +434,24 @@ export async function getPackageBySlug(slugOrExternalId: string): Promise<{
     // Fallback
   }
 
-  const fallback =
+  const rawFallback =
     mapFallbackPackages().find(
       (p) => p.slug === slugOrExternalId || p.externalId === slugOrExternalId
     ) ?? null;
+  const fallback = rawFallback
+    ? {
+        ...rawFallback,
+        pricePerGuest: calculateCommissionBreakdown(
+          rawFallback.pricePerGuest,
+          commissionRule
+        ).finalPrice,
+        detailData: applyCommissionToDetailData(
+          rawFallback.detailData,
+          rawFallback.pricePerGuest,
+          commissionRule
+        ),
+      }
+    : null;
   const reviews = REVIEWS_DATA.filter((r) => r.packageSlug === slugOrExternalId).map((r, idx) => ({
     id: `fallback-rev-${idx + 1}`,
     guestName: r.guestName,
@@ -430,6 +513,101 @@ export async function getFeaturedReviews(): Promise<{
       packageTitle: PACKAGES_DATA.find((p) => p.slug === r.packageSlug)?.title,
     })),
   };
+}
+
+export interface NavSubmenuItem {
+  label: string;
+  cityCode: string | null;
+  href: string;
+}
+
+export interface NavDestinationMenu {
+  slug: string;
+  label: string;
+  submenus: NavSubmenuItem[];
+}
+
+export async function getNavigationMenus(): Promise<NavDestinationMenu[]> {
+  let rows: Array<{
+    exCities: string[];
+    destination: { slug: string; name: string; sortOrder: number };
+  }> = [];
+
+  try {
+    rows = await prisma.package.findMany({
+      select: {
+        exCities: true,
+        destination: {
+          select: {
+            slug: true,
+            name: true,
+            sortOrder: true,
+          },
+        },
+      },
+      orderBy: [
+        { destination: { sortOrder: "asc" } },
+        { destination: { name: "asc" } },
+      ],
+    });
+  } catch {
+    rows = mapFallbackPackages().map((pkg, idx) => ({
+      exCities: pkg.exCities,
+      destination: {
+        slug: pkg.destination.slug,
+        name: pkg.destination.name,
+        sortOrder: idx + 1,
+      },
+    }));
+  }
+
+  const bySlug = new Map<
+    string,
+    { slug: string; label: string; sortOrder: number; cities: Set<string> }
+  >();
+
+  for (const row of rows) {
+    const slug = row.destination.slug;
+    const label = row.destination.name;
+    let group = bySlug.get(slug);
+    if (!group) {
+      group = {
+        slug,
+        label,
+        sortOrder: row.destination.sortOrder,
+        cities: new Set<string>(),
+      };
+      bySlug.set(slug, group);
+    }
+    for (const c of row.exCities ?? []) {
+      const trimmed = c.trim();
+      if (trimmed) group.cities.add(trimmed);
+    }
+  }
+
+  return Array.from(bySlug.values())
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label))
+    .map((group) => {
+      const sortedCities = Array.from(group.cities).sort((a, b) =>
+        a.localeCompare(b)
+      );
+      return {
+        slug: group.slug,
+        label: group.label,
+        submenus: [
+          {
+            label: `All ${group.label} departures`,
+            cityCode: null,
+            href: `/?country=${encodeURIComponent(group.label)}`,
+          },
+          ...sortedCities.map((city) => ({
+            label: city,
+            cityCode: city,
+            href: `/?country=${encodeURIComponent(group.label)}&city=${encodeURIComponent(city)}`,
+          })),
+        ],
+      };
+    });
 }
 
 export async function getJournalArticles(): Promise<{

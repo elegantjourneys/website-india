@@ -3,8 +3,15 @@
 import { usePathname } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
+import type { NavDestinationMenu } from "@/lib/queries";
 
-export function SiteShell({ children }: { children: React.ReactNode }) {
+export function SiteShell({
+  children,
+  navMenus,
+}: {
+  children: React.ReactNode;
+  navMenus: NavDestinationMenu[];
+}) {
   const pathname = usePathname();
   const isAdminRoute = pathname.startsWith("/admin");
 
@@ -14,9 +21,9 @@ export function SiteShell({ children }: { children: React.ReactNode }) {
 
   return (
     <>
-      <Navbar />
+      <Navbar menus={navMenus} />
       <main className="flex-1">{children}</main>
-      <Footer />
+      <Footer menus={navMenus} />
     </>
   );
 }

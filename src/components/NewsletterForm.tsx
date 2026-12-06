@@ -39,7 +39,7 @@ export function NewsletterForm() {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-2.5">
-      <div className="flex overflow-hidden rounded-full border border-slate-300 bg-white p-1 focus-within:border-blue-500">
+      <div className="flex overflow-hidden rounded-full border border-[#DED8CD] bg-white p-1 focus-within:border-[#B86B00]">
         <input
           type="email"
           required
@@ -47,12 +47,12 @@ export function NewsletterForm() {
           onChange={(e) => setEmail(e.target.value)}
           placeholder="Your email address"
           aria-label="Email address for newsletter"
-          className="w-full bg-transparent px-4 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+          className="w-full bg-transparent px-4 py-2 text-sm text-[#171411] placeholder:text-slate-400 focus:outline-none"
         />
         <button
           type="submit"
           disabled={status === "loading"}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-blue-600 px-4 py-2 text-xs font-semibold tracking-wider text-white uppercase transition hover:bg-blue-700 disabled:opacity-60"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#B86B00] px-4 py-2 text-xs font-semibold tracking-wider text-white uppercase transition hover:bg-[#965400] disabled:opacity-60"
         >
           {status === "loading" ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />

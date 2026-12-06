@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import type { PackageDTO, ReviewDTO } from "@/lib/queries";
+import { resolveStartingOffer } from "@/lib/commission";
 import type {
   ConnectingCabDetail,
   PackageDetailData,
@@ -230,6 +231,27 @@ function formatFlightLegDate(
   });
 }
 
+function dedupeFlightSegments(
+  segments: PackageDetailData["flightSegments"] | undefined,
+  direction: "onward" | "return"
+) {
+  const raw = (segments ?? []).filter((f) => f.direction === direction);
+  const complete = raw.filter(
+    (f) => Boolean(f.depTime?.trim()) && Boolean(f.arrTime?.trim())
+  );
+  const pool = complete.length > 0 ? complete : raw;
+  const seen = new Set<string>();
+  const unique: typeof pool = [];
+  for (const seg of pool) {
+    const key = `${seg.legOrder ?? 1}|${seg.fromLabel}|${seg.toLabel}|${seg.flightNo}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(seg);
+    }
+  }
+  return unique.sort((a, b) => (a.legOrder ?? 1) - (b.legOrder ?? 1));
+}
+
 export function PackageDetailClient({
   pkg,
   reviews,
@@ -258,9 +280,25 @@ export function PackageDetailClient({
     })),
   };
 
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(now.getDate()).padStart(2, "0")}`;
+
   const plans = detail.plans ?? [];
+  const startingOffer = resolveStartingOffer(
+    detail,
+    pkg.pricePerGuest,
+    pkg.planTier,
+    initialPlanCode,
+    todayIso
+  );
   const defaultPlan =
-    plans.find((p) => p.code === initialPlanCode) ??
+    (initialPlanCode ? plans.find((p) => p.code === initialPlanCode) : undefined) ??
+    (startingOffer.planCode
+      ? plans.find((p) => p.code === startingOffer.planCode)
+      : undefined) ??
     plans.find((p) => p.isDefault) ??
     plans[0] ??
     null;
@@ -285,11 +323,6 @@ export function PackageDetailClient({
   const availableDates = allDates.filter(
     (d) => d.status !== "closed" && d.seatsLeft > 0
   );
-  const now = new Date();
-  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(
-    2,
-    "0"
-  )}-${String(now.getDate()).padStart(2, "0")}`;
   const upcomingOpenDates = availableDates.filter((d) => d.date >= todayIso);
   const openDates =
     upcomingOpenDates.length > 0
@@ -299,7 +332,7 @@ export function PackageDetailClient({
       : allDates;
 
   const [selectedDate, setSelectedDate] = useState<string>(
-    openDates[0]?.date ?? ""
+    startingOffer.date ?? openDates[0]?.date ?? ""
   );
 
   const cityOptions = buildCityDepartureOptions(
@@ -363,18 +396,27 @@ export function PackageDetailClient({
 
   const minPax = Math.max(1, detail.minPax ?? 2);
   const isSoloPackage =
-    minPax === 1 || /solo\s*travel/i.test(`${pkg.title} ${pkg.groupType}`);
+    minPax === 1 ||
+    /solo\s*travel/i.test(`${pkg.slug} ${pkg.title} ${pkg.groupType}`);
   const [adults, setAdults] = useState(minPax);
   const [childWb, setChildWb] = useState(0);
   const [childWob, setChildWob] = useState(0);
   const [infants, setInfants] = useState(0);
-  const showChildInfantRows = !isSoloPackage || adults >= 2;
+  const showChildInfantRows = !isSoloPackage;
 
   const [selectedAddons, setSelectedAddons] = useState<string[]>([]);
-  const [showAllDates, setShowAllDates] = useState(false);
   const [showAddonsDrawer, setShowAddonsDrawer] = useState(false);
   const [openItineraryDays, setOpenItineraryDays] = useState<number[]>([1, 2]);
   const [activePhotoIdx, setActivePhotoIdx] = useState(0);
+
+  useEffect(() => {
+    const box = datesScrollRef.current;
+    if (!box) return;
+    const activeBtn = box.querySelector<HTMLElement>('[data-selected-date="true"]');
+    if (activeBtn) {
+      box.scrollTop = Math.max(0, activeBtn.offsetTop - 8);
+    }
+  }, [selectedPlanCode]);
 
   const heroPhotos = Array.from(
     new Set([pkg.heroImage, ...(pkg.galleryImages ?? [])].filter(Boolean))
@@ -456,7 +498,8 @@ export function PackageDetailClient({
   const childWobUnit = computePlanPaxPrice(activePlan, "child_wob");
   const infantUnit = computePlanPaxPrice(activePlan, "infant");
 
-  const addonsPerPerson = (detail.addons ?? [])
+  const paidAddons = (detail.addons ?? []).filter((a) => a.pricePerPerson > 0);
+  const addonsPerPerson = paidAddons
     .filter((a) => selectedAddons.includes(a.code))
     .reduce((sum, a) => sum + a.pricePerPerson, 0);
 
@@ -468,22 +511,24 @@ export function PackageDetailClient({
     payingGuests * addonsPerPerson +
     totalCabCost;
 
-  const onwardFlights = (detail.flightSegments ?? []).filter(
-    (f) => f.direction === "onward"
-  );
-  const returnFlights = (detail.flightSegments ?? []).filter(
-    (f) => f.direction === "return"
-  );
+  const onwardFlights = dedupeFlightSegments(detail.flightSegments, "onward");
+  const returnFlights = dedupeFlightSegments(detail.flightSegments, "return");
 
   const activeHotels =
     activePlan?.hotels && activePlan.hotels.length > 0
       ? activePlan.hotels
       : detail.hotels ?? [];
 
-  const activeSightseeing =
-    activePlan && activePlan.sightseeing.length > 0
-      ? activePlan.sightseeing
-      : detail.sightseeingList ?? [];
+  const planExcludesSightseeing = Boolean(
+    activePlan &&
+      (activePlan.code === "combo" ||
+        /not included/i.test(getPlanCompareValue(activePlan, "Sightseeing")))
+  );
+  const activeSightseeing = planExcludesSightseeing
+    ? []
+    : activePlan && activePlan.sightseeing.length > 0
+    ? activePlan.sightseeing
+    : detail.sightseeingList ?? [];
 
   const activeInclusions =
     activePlan && activePlan.inclusions.length > 0
@@ -502,9 +547,7 @@ export function PackageDetailClient({
       ? activePlan.itinerary
       : detail.itineraryDays ?? [];
 
-  const visibleDates = showAllDates
-    ? openDates
-    : openDates.slice(0, 5);
+  const visibleDates = openDates;
 
   function toggleAddon(code: string) {
     setSelectedAddons((prev) =>
@@ -800,7 +843,7 @@ export function PackageDetailClient({
                         </a>
                         <Link
                           href={holdSeatsHref}
-                          title="Hold seats for 48 hours at ₹1,000 per seat — adjusted when you book, non-refundable after 48 hours."
+                          title="Hold seats for 24 hours at ₹1,000 per seat — adjusted when you book, non-refundable after 24 hours."
                           className="inline-flex items-center gap-2 rounded-full bg-[#B4833E] px-5 py-2.5 text-xs font-semibold tracking-[0.14em] text-white uppercase shadow-xs transition hover:bg-[#96692C]"
                         >
                           <Clock className="h-3.5 w-3.5" />
@@ -929,7 +972,7 @@ export function PackageDetailClient({
                             Lock Price
                           </span>
                           <span className="mt-0.5 block truncate text-[11px] font-semibold text-[#1E3250]">
-                            48-Hr Seat Hold
+                            24-Hr Seat Hold
                           </span>
                         </div>
                         <div className="px-2">
@@ -948,7 +991,7 @@ export function PackageDetailClient({
             );
           })()}
 
-          {/* 2. Choose a Signature Plan Switcher */}
+          {/* 2. Choose a Trusted Plan Switcher */}
           {plans.length > 0 && (() => {
             const hasExtraExperiences = plans.some(
               (p) => Boolean(p.compareRows["Extra Experiences"]) || p.extras.length > 0
@@ -971,7 +1014,7 @@ export function PackageDetailClient({
             return (
               <section
                 id="signature-plans"
-                aria-label="Choose a Signature Plan"
+                aria-label="Choose a Trusted Plan"
                 className="mt-8 scroll-mt-24 border-t border-[#E5DEC9] pt-7"
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -980,7 +1023,7 @@ export function PackageDetailClient({
                       Tier &amp; Inclusions
                     </span>
                     <h2 className="font-editorial mt-1 text-2xl font-semibold text-[#1E3250] sm:text-[1.75rem]">
-                      Choose a Signature Plan
+                      Choose a Trusted Plan
                     </h2>
                     <p className="mt-1 text-xs text-slate-600 sm:text-sm">
                       Compare stay categories, flights, meals, and sightseeing across tiers — prices update live.
@@ -1928,39 +1971,28 @@ export function PackageDetailClient({
               id="specialist-card"
               className="flex flex-col items-start justify-between gap-5 rounded-2xl border border-[#E7DEC9] bg-gradient-to-br from-[#FAF7F2] via-white to-[#EEF2F7]/70 p-6 shadow-xs sm:flex-row sm:items-center"
             >
-              <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
-                <div className="relative flex h-16 w-40 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[#E7DEC9] bg-white px-3 shadow-xs">
-                  <Image
-                    src="/images/logo-ej.webp"
-                    alt="Elegant Journeys"
-                    width={150}
-                    height={34}
-                    className="h-9 w-auto object-contain"
-                  />
-                </div>
-                <div>
-                  <span className="text-[11px] font-semibold tracking-[0.16em] text-[#8F6327] uppercase">
-                    Speak to Our Specialist
-                  </span>
-                  <h3 className="font-editorial text-2xl font-semibold text-[#1E3250]">
-                    Elegant Journeys Expert
-                  </h3>
-                  <div className="mt-1 flex flex-wrap items-center gap-4 text-xs text-slate-600">
-                    <a
-                      href="tel:+919811539696"
-                      className="inline-flex items-center gap-1 transition hover:text-[#1E3250]"
-                    >
-                      <Phone className="h-3.5 w-3.5 text-[#8F6327]" />
-                      +91 9811539696
-                    </a>
-                    <a
-                      href="mailto:info@elegantjourneys.in"
-                      className="inline-flex items-center gap-1 transition hover:text-[#1E3250]"
-                    >
-                      <Mail className="h-3.5 w-3.5 text-[#8F6327]" />
-                      info@elegantjourneys.in
-                    </a>
-                  </div>
+              <div>
+                <span className="text-[11px] font-semibold tracking-[0.16em] text-[#8F6327] uppercase">
+                  Speak to Our Specialist
+                </span>
+                <h3 className="font-editorial text-2xl font-semibold text-[#1E3250]">
+                  Elegant Journeys Expert
+                </h3>
+                <div className="mt-1 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+                  <a
+                    href="tel:+919811539696"
+                    className="inline-flex items-center gap-1 transition hover:text-[#1E3250]"
+                  >
+                    <Phone className="h-3.5 w-3.5 text-[#8F6327]" />
+                    +91 9811539696
+                  </a>
+                  <a
+                    href="mailto:info@elegantjourneys.in"
+                    className="inline-flex items-center gap-1 transition hover:text-[#1E3250]"
+                  >
+                    <Mail className="h-3.5 w-3.5 text-[#8F6327]" />
+                    info@elegantjourneys.in
+                  </a>
                 </div>
               </div>
               <Link
@@ -2254,8 +2286,8 @@ export function PackageDetailClient({
                   <div
                     ref={datesScrollRef}
                     id="departure-dates-scroll"
-                    className={`space-y-2 ${
-                      showAllDates
+                    className={`relative space-y-2 ${
+                      visibleDates.length > 5
                         ? "max-h-[272px] overflow-y-auto overscroll-contain rounded-xl border border-[#EAE5DC] bg-[#FAF9F6]/60 p-2 pr-1.5"
                         : ""
                     }`}
@@ -2286,6 +2318,7 @@ export function PackageDetailClient({
                         <button
                           key={d.date}
                           type="button"
+                          data-selected-date={isPicked ? "true" : undefined}
                           disabled={isSoldOut}
                           onClick={() => setSelectedDate(d.date)}
                           className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs transition ${
@@ -2322,23 +2355,6 @@ export function PackageDetailClient({
                       );
                     })}
                   </div>
-
-                  {openDates.length > 5 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowAllDates((prev) => !prev);
-                        requestAnimationFrame(() => {
-                          datesScrollRef.current?.scrollTo({ top: 0 });
-                        });
-                      }}
-                      className="mt-2.5 inline-flex items-center gap-1 text-xs font-semibold text-[#8F6327] transition hover:text-[#1E3250]"
-                    >
-                      {showAllDates
-                        ? "Show fewer dates ↑"
-                        : `View all ${openDates.length} dates ↓`}
-                    </button>
-                  )}
                 </div>
               )}
 
@@ -2357,7 +2373,7 @@ export function PackageDetailClient({
                     min: minPax,
                     set: (next: number) => {
                       setAdults(next);
-                      if (isSoloPackage && next < 2) {
+                      if (isSoloPackage) {
                         setChildWb(0);
                         setChildWob(0);
                         setInfants(0);
@@ -2425,16 +2441,10 @@ export function PackageDetailClient({
                     </div>
                   </div>
                 ))}
-
-                {!showChildInfantRows && (
-                  <p className="rounded-lg border border-[#EAE5DC] bg-[#FAF9F6] px-3 py-2 text-[11px] text-slate-500">
-                    Add another adult to book more children or infants.
-                  </p>
-                )}
               </div>
 
               {/* Optional Add-Ons */}
-              {(detail.addons?.length ?? 0) > 0 && (
+              {paidAddons.length > 0 && (
                 <div className="border-t border-slate-100 pt-4">
                   <button
                     type="button"
@@ -2443,7 +2453,7 @@ export function PackageDetailClient({
                   >
                     <div>
                       <span className="block text-xs font-semibold text-slate-900">
-                        Optional Add-ons ({detail.addons.length})
+                        Optional Add-ons ({paidAddons.length})
                       </span>
                       <span className="text-[11px] text-slate-500">
                         {selectedAddons.length > 0
@@ -2458,7 +2468,7 @@ export function PackageDetailClient({
 
                   {showAddonsDrawer && (
                     <div className="mt-3 max-h-52 space-y-2 overflow-y-auto pr-1">
-                      {detail.addons.map((addon) => {
+                      {paidAddons.map((addon) => {
                         const checked = selectedAddons.includes(addon.code);
                         return (
                           <label
@@ -2544,7 +2554,7 @@ export function PackageDetailClient({
               <div className="space-y-2.5">
                 <Link
                   href={holdSeatsHref}
-                  title="Hold seats for 48 hours at ₹1,000 per seat — adjusted when you book, non-refundable after 48 hours."
+                  title="Hold seats for 24 hours at ₹1,000 per seat — adjusted when you book, non-refundable after 24 hours."
                   className="flex w-full items-center justify-center gap-2 rounded-full bg-[#B4833E] px-6 py-3.5 text-xs font-semibold tracking-[0.14em] text-white uppercase shadow-sm transition hover:bg-[#96692C]"
                 >
                   <Clock className="h-4 w-4" />
@@ -2556,7 +2566,7 @@ export function PackageDetailClient({
               <div className="space-y-2 border-t border-slate-100 pt-4 text-xs text-slate-500">
                 <p className="flex items-center gap-2">
                   <ShieldCheck className="h-4 w-4 shrink-0 text-[#B4833E]" />
-                  ₹25,000 Cancellation Guarantee
+                  Cancellation Guarantee
                 </p>
                 <p className="flex items-center gap-2">
                   <ShieldCheck className="h-4 w-4 shrink-0 text-[#B4833E]" />
