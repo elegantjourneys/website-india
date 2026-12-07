@@ -2638,8 +2638,10 @@ export function PackageDetailClient({
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  {formatInr(perAdultPrice + flightAddOn)} per adult · Taxes
-                  &amp; flights included
+                  {formatInr(perAdultPrice + flightAddOn)} per adult ·{" "}
+                  <strong className="font-bold text-slate-800">
+                    Flights included
+                  </strong>
                 </p>
               </div>
 
