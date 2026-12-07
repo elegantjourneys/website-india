@@ -32,6 +32,7 @@ export interface PackageSyncSummary {
   seatsLeft: number;
   hasMultiplePlans: boolean;
   showOnFront: boolean | null;
+  paymentCancellationLocked: boolean;
   isVisibleOnFront: boolean;
   frontVisibilityReason: FrontVisibilityReason;
   lastSyncedAt: string | null;
@@ -202,6 +203,7 @@ export async function getSyncDashboardSnapshot(): Promise<{
       seatsLeft,
       hasMultiplePlans: Boolean(p.hasMultiplePlans),
       showOnFront: d?.showOnFront ?? null,
+      paymentCancellationLocked: Boolean(d?.paymentCancellationLocked),
       isVisibleOnFront: frontState.visible,
       frontVisibilityReason: frontState.reason,
       lastSyncedAt: p.lastSyncedAt ? p.lastSyncedAt.toISOString() : null,

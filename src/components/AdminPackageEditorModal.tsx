@@ -13,11 +13,13 @@ import {
   Layers,
   ListChecks,
   Loader2,
+  Lock,
   Plus,
   Save,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Unlock,
   X,
 } from "lucide-react";
 import { resolvePackageFrontVisibility } from "@/lib/seat-availability";
@@ -86,18 +88,29 @@ function arrayToLines(items: unknown[] | undefined | null): string {
 
 export function AdminPackageEditorModal({
   packageId,
+  initialTab = "overview",
+  defaultApplyPolicyToAll = false,
   onClose,
   onSaved,
 }: {
   packageId: string;
+  initialTab?: EditorTab;
+  defaultApplyPolicyToAll?: boolean;
   onClose: () => void;
-  onSaved: (summary: PackageSyncSummary) => void;
+  onSaved: (
+    summary: PackageSyncSummary,
+    updatedSummaries?: PackageSyncSummary[],
+    appliedToAllCount?: number
+  ) => void;
 }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [tab, setTab] = useState<EditorTab>("overview");
+  const [tab, setTab] = useState<EditorTab>(initialTab);
+  const [applyPolicyToAll, setApplyPolicyToAll] = useState(
+    defaultApplyPolicyToAll
+  );
 
   const [form, setForm] = useState<EditablePackagePayload | null>(null);
 
@@ -174,6 +187,10 @@ export function AdminPackageEditorModal({
           cancellationPolicy: d.paymentCancellation?.cancellationPolicy ?? [],
           refundPolicy: d.paymentCancellation?.refundPolicy ?? [],
         },
+        paymentCancellationLocked: applyPolicyToAll
+          ? true
+          : Boolean(d.paymentCancellationLocked),
+        applyPolicyToAll,
         termsConditions: d.termsConditions ?? [],
         hotels: d.hotels ?? [],
         plans: (d.plans ?? []).map((pl) => ({
@@ -184,11 +201,25 @@ export function AdminPackageEditorModal({
           defaultDelta: Math.round(Number(pl.defaultDelta) || 0),
           includesFlights: Boolean(pl.includesFlights),
           includesStay: Boolean(pl.includesStay),
-          inclusions: pl.inclusions ?? [],
-          exclusions: pl.exclusions ?? [],
-          sightseeing: pl.sightseeing ?? [],
-          itinerary: pl.itinerary,
-          hotels: pl.hotels,
+          inclusions: linesToArray(arrayToLines(pl.inclusions)),
+          exclusions: linesToArray(arrayToLines(pl.exclusions)),
+          sightseeing: linesToArray(arrayToLines(pl.sightseeing)),
+          itinerary: Array.isArray(pl.itinerary)
+            ? pl.itinerary.map((dayItem, idx) => ({
+                day: dayItem.day || idx + 1,
+                title: dayItem.title || `Day ${idx + 1}`,
+                activities: linesToArray(arrayToLines(dayItem.activities)),
+              }))
+            : null,
+          hotels: Array.isArray(pl.hotels)
+            ? pl.hotels.map((h) => ({
+                ...h,
+                location: h.location ?? "",
+                roomType: h.roomType ?? "Standard Room",
+                meal: h.meal ?? "Breakfast",
+                image: h.image ?? "",
+              }))
+            : null,
         })),
         departureDates: (d.departureDates ?? []).map((dt) => ({
           date: dt.date,
@@ -219,8 +250,31 @@ export function AdminPackageEditorModal({
         setErrorMsg(data.error ?? "Unable to save package changes.");
         return;
       }
-      onSaved(data.summary as PackageSyncSummary);
-      setSuccessMsg("Changes saved and published to storefront.");
+      const nextLocked = applyPolicyToAll
+        ? true
+        : Boolean(form.detailData.paymentCancellationLocked);
+      setForm((prev) =>
+        prev
+          ? {
+              ...prev,
+              detailData: {
+                ...prev.detailData,
+                paymentCancellationLocked: nextLocked,
+              },
+            }
+          : prev
+      );
+      const appliedCount = Number(data.appliedToAllCount ?? 0);
+      onSaved(
+        data.summary as PackageSyncSummary,
+        data.updatedSummaries as PackageSyncSummary[] | undefined,
+        appliedCount
+      );
+      setSuccessMsg(
+        appliedCount > 0
+          ? `Policy applied to all ${appliedCount} packages and locked from sync.`
+          : "Changes saved and published to storefront."
+      );
     } catch {
       setErrorMsg("Network error while saving changes.");
     } finally {
@@ -350,7 +404,11 @@ export function AdminPackageEditorModal({
               ) : (
                 <Save className="h-3.5 w-3.5" />
               )}
-              {saving ? "Saving..." : "Save Changes"}
+              {saving
+                ? "Saving..."
+                : applyPolicyToAll
+                ? "Save & Apply Policy to All"
+                : "Save Changes"}
             </button>
 
             <button
@@ -397,6 +455,10 @@ export function AdminPackageEditorModal({
               >
                 <Icon className="h-3.5 w-3.5" />
                 {item.label}
+                {item.id === "policy" &&
+                  form?.detailData?.paymentCancellationLocked && (
+                    <Lock className="h-3 w-3 text-amber-500" />
+                  )}
               </button>
             );
           })}
@@ -892,6 +954,111 @@ export function AdminPackageEditorModal({
               {/* TAB: PAYMENT & CANCELLATION POLICY */}
               {tab === "policy" && (
                 <div className="space-y-6">
+                  <div className="grid gap-4 md:grid-cols-2">
+                    {/* Policy Lock Banner */}
+                    <div
+                      className={`flex items-center justify-between gap-3 rounded-2xl border p-4 transition ${
+                        form.detailData.paymentCancellationLocked
+                          ? "border-emerald-200 bg-emerald-50/70"
+                          : "border-amber-200 bg-amber-50/60"
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div
+                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                            form.detailData.paymentCancellationLocked
+                              ? "bg-emerald-600 text-white"
+                              : "bg-amber-500 text-white"
+                          }`}
+                        >
+                          {form.detailData.paymentCancellationLocked ? (
+                            <Lock className="h-4 w-4" />
+                          ) : (
+                            <Unlock className="h-4 w-4" />
+                          )}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <p className="text-xs font-bold text-slate-900">
+                              Sync Protection Lock
+                            </p>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                form.detailData.paymentCancellationLocked
+                                  ? "bg-emerald-600 text-white"
+                                  : "bg-amber-200 text-amber-900"
+                              }`}
+                            >
+                              {form.detailData.paymentCancellationLocked
+                                ? "Locked"
+                                : "Unlocked"}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                            {form.detailData.paymentCancellationLocked
+                              ? "Locked — Full or single-package sync will NOT overwrite this Payment & Cancellation Policy."
+                              : "Unlocked — Sync can update from source. Editing any policy field below automatically locks it."}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateDetail((d) => ({
+                            ...d,
+                            paymentCancellationLocked:
+                              !d.paymentCancellationLocked,
+                          }))
+                        }
+                        className={`shrink-0 rounded-xl px-3 py-1.5 text-[11px] font-semibold transition ${
+                          form.detailData.paymentCancellationLocked
+                            ? "border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100"
+                            : "bg-[#1E3250] text-white hover:bg-[#142238]"
+                        }`}
+                      >
+                        {form.detailData.paymentCancellationLocked
+                          ? "Unlock"
+                          : "Lock Now"}
+                      </button>
+                    </div>
+
+                    {/* Apply Same Policy to All Packages */}
+                    <label
+                      className={`flex cursor-pointer items-start gap-3 rounded-2xl border p-4 transition ${
+                        applyPolicyToAll
+                          ? "border-[#B4833E] bg-[#FAF6EE] ring-1 ring-[#B4833E]/30"
+                          : "border-slate-200 bg-[#FAF9F6] hover:border-slate-300"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={applyPolicyToAll}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setApplyPolicyToAll(checked);
+                          if (checked) {
+                            updateDetail((d) => ({
+                              ...d,
+                              paymentCancellationLocked: true,
+                            }));
+                          }
+                        }}
+                        className="mt-1 h-4 w-4 rounded border-slate-300 text-[#B4833E] focus:ring-[#B4833E]"
+                      />
+                      <div>
+                        <p className="text-xs font-bold text-[#1E3250]">
+                          Same Policy for All Packages
+                        </p>
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600">
+                          When saving, apply this Payment Policy, Cancellation
+                          Policy, Refund Policy &amp; Terms &amp; Conditions to{" "}
+                          <strong>every package</strong> and lock all of them
+                          from sync.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+
                   <div className="grid gap-6 md:grid-cols-2">
                     <div>
                       <label className="mb-1.5 block text-xs font-bold tracking-wider text-[#1E3250] uppercase">
@@ -905,6 +1072,7 @@ export function AdminPackageEditorModal({
                         onChange={(e) =>
                           updateDetail((d) => ({
                             ...d,
+                            paymentCancellationLocked: true,
                             paymentCancellation: {
                               paymentTerms: linesToArray(e.target.value),
                               cancellationPolicy:
@@ -930,6 +1098,7 @@ export function AdminPackageEditorModal({
                         onChange={(e) =>
                           updateDetail((d) => ({
                             ...d,
+                            paymentCancellationLocked: true,
                             paymentCancellation: {
                               paymentTerms:
                                 d.paymentCancellation?.paymentTerms ?? [],
@@ -957,6 +1126,7 @@ export function AdminPackageEditorModal({
                         onChange={(e) =>
                           updateDetail((d) => ({
                             ...d,
+                            paymentCancellationLocked: true,
                             paymentCancellation: {
                               paymentTerms:
                                 d.paymentCancellation?.paymentTerms ?? [],
@@ -981,6 +1151,7 @@ export function AdminPackageEditorModal({
                         onChange={(e) =>
                           updateDetail((d) => ({
                             ...d,
+                            paymentCancellationLocked: true,
                             termsConditions: linesToArray(e.target.value),
                           }))
                         }

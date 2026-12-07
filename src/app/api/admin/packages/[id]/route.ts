@@ -7,84 +7,146 @@ import { resolvePackageFrontVisibility } from "@/lib/seat-availability";
 import type { PackageSyncSummary } from "@/lib/sync-queries";
 import type { PackageDetailData } from "@/types/package-detail";
 
+const cleanStringArraySchema = z
+  .array(z.unknown())
+  .transform((arr) =>
+    arr
+      .map((item) => {
+        if (typeof item === "string") return item.trim();
+        if (item && typeof item === "object") {
+          const rec = item as Record<string, unknown>;
+          return String(
+            rec.title ?? rec.name ?? rec.label ?? rec.text ?? ""
+          ).trim();
+        }
+        return "";
+      })
+      .filter(Boolean)
+  );
+
+const optString = (maxLen: number) =>
+  z
+    .string()
+    .trim()
+    .max(maxLen)
+    .nullable()
+    .optional()
+    .transform((v) => (v === undefined || v === null ? undefined : v));
+
 const itineraryDaySchema = z.object({
-  day: z.number().int().min(1).max(60),
-  title: z.string().trim().min(1).max(300),
-  activities: z.array(z.string().trim().min(1)).default([]),
+  day: z.coerce.number().int().min(1).max(60),
+  title: z.string().trim().max(500).default(""),
+  activities: cleanStringArraySchema.default([]),
 });
 
 const hotelSchema = z.object({
-  name: z.string().trim().min(1).max(200),
-  star: z.number().int().min(1).max(7).default(4),
-  nights: z.number().int().min(1).max(30).default(1),
-  location: z.string().trim().max(200).default(""),
-  roomType: z.string().trim().max(200).default("Standard Room"),
-  meal: z.string().trim().max(200).default("Breakfast"),
-  image: z.string().default(""),
+  name: z.string().trim().min(1).max(300),
+  star: z.coerce.number().int().min(1).max(7).default(4),
+  nights: z.coerce.number().int().min(0).max(60).default(1),
+  location: z
+    .string()
+    .trim()
+    .max(300)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  roomType: z
+    .string()
+    .trim()
+    .max(300)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? "Standard Room"),
+  meal: z
+    .string()
+    .trim()
+    .max(300)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? "Breakfast"),
+  image: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
   url: z.string().nullable().optional(),
 });
 
 const planPatchSchema = z.object({
   code: z.string().trim().min(1),
-  name: z.string().trim().min(1).max(120),
-  tagline: z.string().trim().max(250).default(""),
-  badge: z.string().trim().max(80).nullable().optional(),
-  defaultDelta: z.number().int().min(-500000).max(2000000),
-  includesFlights: z.boolean(),
-  includesStay: z.boolean(),
-  inclusions: z.array(z.string().trim().min(1)).default([]),
-  exclusions: z.array(z.string().trim().min(1)).default([]),
-  sightseeing: z.array(z.string().trim().min(1)).default([]),
-  itinerary: z.array(itineraryDaySchema).optional(),
-  hotels: z.array(hotelSchema).optional(),
+  name: z.string().trim().min(1).max(200),
+  tagline: z
+    .string()
+    .trim()
+    .max(400)
+    .nullable()
+    .optional()
+    .transform((v) => v ?? ""),
+  badge: z.string().trim().max(120).nullable().optional(),
+  defaultDelta: z.coerce.number().int().min(-500000).max(5000000),
+  includesFlights: z.boolean().default(true),
+  includesStay: z.boolean().default(true),
+  inclusions: cleanStringArraySchema.default([]),
+  exclusions: cleanStringArraySchema.default([]),
+  sightseeing: cleanStringArraySchema.default([]),
+  itinerary: z.array(itineraryDaySchema).nullable().optional(),
+  hotels: z.array(hotelSchema).nullable().optional(),
 });
 
 const datePatchSchema = z.object({
   date: z.string().trim().min(1),
-  seatsLeft: z.number().int().min(0).max(500),
-  totalSeats: z.number().int().min(1).max(500),
-  pricePerPerson: z.number().int().min(0).max(5000000),
+  seatsLeft: z.coerce.number().int().min(0).max(500),
+  totalSeats: z.coerce.number().int().min(1).max(500),
+  pricePerPerson: z.coerce.number().int().min(0).max(5000000),
   status: z.enum(["open", "closed"]),
 });
 
 const addonPatchSchema = z.object({
   code: z.string().trim().min(1),
-  title: z.string().trim().min(1).max(200),
-  pricePerPerson: z.number().int().min(0).max(1000000),
-  subtitle: z.string().trim().max(300).nullable().optional(),
-  inclusions: z.array(z.string().trim().min(1)).default([]),
-  type: z.string().trim().default("paid_addon"),
+  title: z.string().trim().min(1).max(300),
+  pricePerPerson: z.coerce.number().int().min(0).max(1000000),
+  subtitle: z.string().trim().max(500).nullable().optional(),
+  inclusions: cleanStringArraySchema.default([]),
+  type: z
+    .string()
+    .trim()
+    .nullable()
+    .optional()
+    .transform((v) => v || "paid_addon"),
 });
 
 const updatePackageSchema = z.object({
   showOnFront: z.boolean().nullable().optional(),
-  title: z.string().trim().min(1).max(240).optional(),
-  subtitle: z.string().trim().max(400).optional(),
-  overview: z.string().trim().max(3000).optional(),
-  heroTitle: z.string().trim().max(240).optional(),
-  heroDurationLine: z.string().trim().max(120).optional(),
-  routeLabel: z.string().trim().max(200).optional(),
-  travelWindow: z.string().trim().max(120).optional(),
-  flightInfo: z.string().trim().max(300).optional(),
-  hotelTier: z.string().trim().max(120).optional(),
-  mealPlan: z.string().trim().max(120).nullable().optional(),
-  sightseeingTag: z.string().trim().max(120).nullable().optional(),
-  pricePerGuest: z.number().int().min(0).max(10000000).optional(),
-  seatsLeft: z.number().int().min(0).max(1000).optional(),
-  seatsTotal: z.number().int().min(1).max(1000).optional(),
-  highlights: z.array(z.string().trim().min(1)).optional(),
-  sightseeingList: z.array(z.string().trim().min(1)).optional(),
-  inclusions: z.array(z.string().trim().min(1)).optional(),
-  exclusions: z.array(z.string().trim().min(1)).optional(),
+  title: z.string().trim().min(1).max(300).optional(),
+  subtitle: optString(1000),
+  overview: optString(15000),
+  heroTitle: optString(500),
+  heroDurationLine: optString(200),
+  routeLabel: optString(500),
+  travelWindow: optString(200),
+  flightInfo: optString(500),
+  hotelTier: optString(200),
+  mealPlan: z.string().trim().max(200).nullable().optional(),
+  sightseeingTag: z.string().trim().max(200).nullable().optional(),
+  pricePerGuest: z.coerce.number().int().min(0).max(10000000).optional(),
+  seatsLeft: z.coerce.number().int().min(0).max(2000).optional(),
+  seatsTotal: z.coerce.number().int().min(1).max(2000).optional(),
+  highlights: cleanStringArraySchema.optional(),
+  sightseeingList: cleanStringArraySchema.optional(),
+  inclusions: cleanStringArraySchema.optional(),
+  exclusions: cleanStringArraySchema.optional(),
   itineraryDays: z.array(itineraryDaySchema).optional(),
   paymentCancellation: z
     .object({
-      paymentTerms: z.array(z.string().trim().min(1)).default([]),
-      cancellationPolicy: z.array(z.string().trim().min(1)).default([]),
-      refundPolicy: z.array(z.string().trim().min(1)).default([]),
+      paymentTerms: cleanStringArraySchema.default([]),
+      cancellationPolicy: cleanStringArraySchema.default([]),
+      refundPolicy: cleanStringArraySchema.default([]),
     })
+    .nullable()
     .optional(),
-  termsConditions: z.array(z.string().trim().min(1)).optional(),
+  paymentCancellationLocked: z.boolean().nullable().optional(),
+  applyPolicyToAll: z.boolean().optional(),
+  termsConditions: cleanStringArraySchema.optional(),
   hotels: z.array(hotelSchema).optional(),
   plans: z.array(planPatchSchema).optional(),
   departureDates: z.array(datePatchSchema).optional(),
@@ -142,6 +204,7 @@ function buildSummaryFromPackage(p: {
     seatsLeft: p.seatsLeft,
     hasMultiplePlans: Boolean(p.hasMultiplePlans),
     showOnFront: d?.showOnFront ?? null,
+    paymentCancellationLocked: Boolean(d?.paymentCancellationLocked),
     isVisibleOnFront: frontState.visible,
     frontVisibilityReason: frontState.reason,
     lastSyncedAt: p.lastSyncedAt ? p.lastSyncedAt.toISOString() : null,
@@ -228,6 +291,7 @@ export async function GET(
     const normalizedDetail: PackageDetailData = {
       ...baseDetail,
       showOnFront: baseDetail.showOnFront ?? null,
+      paymentCancellationLocked: Boolean(baseDetail.paymentCancellationLocked),
       heroTitle: baseDetail.heroTitle ?? pkg.title,
       heroDurationLine:
         baseDetail.heroDurationLine ??
@@ -310,8 +374,12 @@ export async function PATCH(
 
   const parsed = updatePackageSchema.safeParse(body);
   if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const pathStr = issue?.path?.length ? `${issue.path.join(".")}: ` : "";
     return NextResponse.json(
-      { error: "Invalid package update payload." },
+      {
+        error: `Invalid package update payload (${pathStr}${issue?.message ?? "validation failed"}).`,
+      },
       { status: 400 }
     );
   }
@@ -362,7 +430,7 @@ export async function PATCH(
         activities: d.activities,
       }));
     }
-    if (input.paymentCancellation !== undefined) {
+    if (input.paymentCancellation) {
       nextDetail.paymentCancellation = {
         paymentTerms: input.paymentCancellation.paymentTerms,
         cancellationPolicy: input.paymentCancellation.cancellationPolicy,
@@ -373,6 +441,15 @@ export async function PATCH(
     }
     if (input.termsConditions !== undefined) {
       nextDetail.termsConditions = input.termsConditions;
+    }
+    if (input.paymentCancellationLocked !== undefined) {
+      if (input.paymentCancellationLocked === true) {
+        nextDetail.paymentCancellationLocked = true;
+      } else {
+        delete nextDetail.paymentCancellationLocked;
+      }
+    } else if (input.applyPolicyToAll) {
+      nextDetail.paymentCancellationLocked = true;
     }
     if (input.hotels !== undefined) {
       nextDetail.hotels = input.hotels.map((h) => ({
@@ -510,12 +587,66 @@ export async function PATCH(
       include: { destination: { select: { name: true } } },
     });
 
+    const allUpdatedPackages = [updated];
+    if (input.applyPolicyToAll) {
+      const shouldLock = input.paymentCancellationLocked !== false;
+      if (shouldLock && !nextDetail.paymentCancellationLocked) {
+        nextDetail.paymentCancellationLocked = true;
+        await prisma.package.update({
+          where: { id: updated.id },
+          data: { detailData: nextDetail as unknown as object },
+        });
+        updated.detailData = nextDetail as unknown as object;
+      }
+
+      const otherPackages = await prisma.package.findMany({
+        where: { id: { not: updated.id } },
+        include: { destination: { select: { name: true } } },
+      });
+
+      const sharedPaymentCancellation = nextDetail.paymentCancellation ?? null;
+      const sharedTermsConditions =
+        input.termsConditions !== undefined
+          ? nextDetail.termsConditions ?? []
+          : prevDetail.termsConditions;
+
+      if (otherPackages.length > 0) {
+        const updatedOthers = await prisma.$transaction(
+          otherPackages.map((other) => {
+            const otherBase =
+              ((other.detailData ?? null) as PackageDetailData | null) ??
+              makeEmptyDetailData(other);
+            const otherNext: PackageDetailData = {
+              ...otherBase,
+              paymentCancellation: sharedPaymentCancellation,
+              ...(sharedTermsConditions !== undefined
+                ? { termsConditions: sharedTermsConditions }
+                : {}),
+            };
+            if (shouldLock) {
+              otherNext.paymentCancellationLocked = true;
+            } else {
+              delete otherNext.paymentCancellationLocked;
+            }
+            return prisma.package.update({
+              where: { id: other.id },
+              data: { detailData: otherNext as unknown as object },
+              include: { destination: { select: { name: true } } },
+            });
+          })
+        );
+        allUpdatedPackages.push(...updatedOthers);
+      }
+    }
+
     try {
       revalidatePath("/", "layout");
       revalidatePath("/journeys");
       revalidatePath("/destinations");
-      revalidatePath(`/journeys/${updated.slug}`);
-      revalidatePath(`/departure/${updated.slug}`);
+      for (const pkgItem of allUpdatedPackages) {
+        revalidatePath(`/journeys/${pkgItem.slug}`);
+        revalidatePath(`/departure/${pkgItem.slug}`);
+      }
       revalidatePath("/admin");
     } catch {
       // ignore revalidation errors
@@ -524,6 +655,8 @@ export async function PATCH(
     return NextResponse.json({
       ok: true,
       summary: buildSummaryFromPackage(updated),
+      updatedSummaries: allUpdatedPackages.map(buildSummaryFromPackage),
+      appliedToAllCount: input.applyPolicyToAll ? allUpdatedPackages.length : 0,
     });
   } catch (error) {
     return NextResponse.json(

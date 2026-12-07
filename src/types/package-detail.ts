@@ -129,6 +129,7 @@ export interface PaymentCancellationDetail {
 
 export interface PackageDetailData {
   showOnFront?: boolean | null;
+  paymentCancellationLocked?: boolean | null;
   fdCode?: string;
   heroTitle?: string;
   heroDurationLine?: string;

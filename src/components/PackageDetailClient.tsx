@@ -1357,6 +1357,10 @@ export function PackageDetailClient({
                     <ChevronDown className="h-4 w-4" />
                   )}
                 </button>
+
+                <p className="mt-2.5 text-xs font-medium text-slate-600">
+                  2% TCS and 5% GST applicable, subject to change.
+                </p>
               </section>
             );
           })()}
@@ -2638,6 +2642,10 @@ export function PackageDetailClient({
                   &amp; flights included
                 </p>
               </div>
+
+              <p className="-mt-2.5 px-1 text-[11px] font-medium text-slate-600">
+                2% TCS and 5% GST applicable.
+              </p>
 
               <div className="space-y-2.5">
                 <Link

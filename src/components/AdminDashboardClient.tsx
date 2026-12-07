@@ -22,6 +22,7 @@ import {
   Layers,
   LayoutDashboard,
   Loader2,
+  Lock,
   LogOut,
   Mail,
   MapPin,
@@ -137,6 +138,10 @@ export function AdminDashboardClient({
     "ALL"
   );
   const [editingPackageId, setEditingPackageId] = useState<string | null>(null);
+  const [editorInitialTab, setEditorInitialTab] = useState<"overview" | "policy">(
+    "overview"
+  );
+  const [editorApplyPolicyToAll, setEditorApplyPolicyToAll] = useState(false);
   const [inspectingInquiryId, setInspectingInquiryId] = useState<string | null>(
     null
   );
@@ -221,15 +226,27 @@ export function AdminDashboardClient({
     }
   }
 
-  function handlePackageEdited(updatedSummary: PackageSyncSummary) {
-    setPackages((prev) =>
-      prev.map((item) =>
-        item.id === updatedSummary.id ? updatedSummary : item
-      )
-    );
+  function handlePackageEdited(
+    updatedSummary: PackageSyncSummary,
+    updatedSummaries?: PackageSyncSummary[],
+    appliedToAllCount?: number
+  ) {
+    if (updatedSummaries && updatedSummaries.length > 0) {
+      const byId = new Map(updatedSummaries.map((s) => [s.id, s]));
+      setPackages((prev) => prev.map((item) => byId.get(item.id) ?? item));
+    } else {
+      setPackages((prev) =>
+        prev.map((item) =>
+          item.id === updatedSummary.id ? updatedSummary : item
+        )
+      );
+    }
     setToast({
       type: "success",
-      text: `Updated ${updatedSummary.title} and published to storefront.`,
+      text:
+        appliedToAllCount && appliedToAllCount > 0
+          ? `Applied Payment & Cancellation Policy to all ${appliedToAllCount} packages and locked from sync.`
+          : `Updated ${updatedSummary.title} and published to storefront.`,
     });
   }
 
@@ -1276,19 +1293,37 @@ export function AdminDashboardClient({
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleTriggerSync()}
-                    disabled={syncingTarget !== null}
-                    className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 sm:self-auto"
-                  >
-                    {syncingTarget === "__ALL__" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
+                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                    {packages.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditorInitialTab("policy");
+                          setEditorApplyPolicyToAll(true);
+                          setEditingPackageId(packages[0].id);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 shadow-2xs transition hover:bg-amber-100"
+                        title="Edit & apply the same Payment & Cancellation Policy to all packages"
+                      >
+                        <Lock className="h-3.5 w-3.5 text-amber-700" />
+                        Same Policy (All)
+                      </button>
                     )}
-                    {syncingTarget === "__ALL__" ? "Syncing All..." : "Sync Catalog"}
-                  </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerSync()}
+                      disabled={syncingTarget !== null}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50"
+                    >
+                      {syncingTarget === "__ALL__" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      {syncingTarget === "__ALL__" ? "Syncing All..." : "Sync Catalog"}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Search & Segmented Filters Toolbar */}
@@ -1490,6 +1525,15 @@ export function AdminDashboardClient({
                                 {pkg.openDatesCount}/{pkg.datesCount} Dates (
                                 {pkg.seatsLeft} seats)
                               </span>
+                              {pkg.paymentCancellationLocked && (
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-amber-800"
+                                  title="Payment & Cancellation Policy is locked and won't be overwritten on sync"
+                                >
+                                  <Lock className="h-3 w-3 text-amber-600" />
+                                  Policy Locked
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1535,7 +1579,11 @@ export function AdminDashboardClient({
 
                           <button
                             type="button"
-                            onClick={() => setEditingPackageId(pkg.id)}
+                            onClick={() => {
+                              setEditorInitialTab("overview");
+                              setEditorApplyPolicyToAll(false);
+                              setEditingPackageId(pkg.id);
+                            }}
                             className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-indigo-700"
                           >
                             <Pencil className="h-3 w-3" />
@@ -2579,8 +2627,14 @@ export function AdminDashboardClient({
 
       {editingPackageId && (
         <AdminPackageEditorModal
+          key={`${editingPackageId}-${editorInitialTab}-${editorApplyPolicyToAll}`}
           packageId={editingPackageId}
-          onClose={() => setEditingPackageId(null)}
+          initialTab={editorInitialTab}
+          defaultApplyPolicyToAll={editorApplyPolicyToAll}
+          onClose={() => {
+            setEditingPackageId(null);
+            setEditorApplyPolicyToAll(false);
+          }}
           onSaved={handlePackageEdited}
         />
       )}

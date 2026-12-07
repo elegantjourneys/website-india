@@ -150,6 +150,29 @@ interface ExistingComparablePackage {
   detailData: unknown;
 }
 
+function preserveAdminOverridesOnSync(
+  nextDetail: PackageDetailData | null,
+  prevDetail: PackageDetailData | null
+): PackageDetailData | null {
+  if (!nextDetail || !prevDetail) return nextDetail;
+  const merged: PackageDetailData = { ...nextDetail };
+  if (prevDetail.showOnFront === true || prevDetail.showOnFront === false) {
+    merged.showOnFront = prevDetail.showOnFront;
+  }
+  if (prevDetail.paymentCancellationLocked) {
+    merged.paymentCancellationLocked = true;
+    if (prevDetail.paymentCancellation !== undefined) {
+      merged.paymentCancellation = prevDetail.paymentCancellation;
+    }
+    if (prevDetail.termsConditions !== undefined) {
+      merged.termsConditions = prevDetail.termsConditions;
+    } else {
+      delete merged.termsConditions;
+    }
+  }
+  return merged;
+}
+
 function detectPackageChanges(
   existing: ExistingComparablePackage | null,
   nextPayload: {
@@ -1981,15 +2004,10 @@ export async function syncTrustedGetaways(
         },
       });
 
-      const prevShowOnFront = (
+      detailData = preserveAdminOverridesOnSync(
+        detailData,
         (existing?.detailData ?? null) as PackageDetailData | null
-      )?.showOnFront;
-      if (
-        detailData &&
-        (prevShowOnFront === true || prevShowOnFront === false)
-      ) {
-        detailData = { ...detailData, showOnFront: prevShowOnFront };
-      }
+      );
 
       const diff = detectPackageChanges(existing, {
         title: parsed.title,
@@ -2278,13 +2296,11 @@ export async function syncSinglePackage(
       imageCache,
     });
     imagesDownloaded += built.downloadedCount;
-    const prevShowOnFront = (
-      (pkg.detailData ?? null) as PackageDetailData | null
-    )?.showOnFront;
-    const d: PackageDetailData =
-      prevShowOnFront === true || prevShowOnFront === false
-        ? { ...built.detailData, showOnFront: prevShowOnFront }
-        : built.detailData;
+    const d =
+      preserveAdminOverridesOnSync(
+        built.detailData,
+        (pkg.detailData ?? null) as PackageDetailData | null
+      ) ?? built.detailData;
 
     const simpleItinerary =
       d.itineraryDays.length > 0
