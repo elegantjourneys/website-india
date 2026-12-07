@@ -7,6 +7,7 @@ import {
 } from "@/data/catalog";
 import { prisma } from "@/lib/prisma";
 import { getCommissionRule } from "@/lib/commission-server";
+import { resolvePackageFrontVisibility } from "@/lib/seat-availability";
 import {
   applyCommissionToDetailData,
   calculateCommissionBreakdown,
@@ -337,9 +338,15 @@ export async function getPackages(filters?: {
       const dbCount = await prisma.package.count();
       if (dbCount > 0) {
         const todayIso = new Date().toISOString().slice(0, 10);
-        const hydrated = rows.map((p) =>
-          hydratePackageRecord(p, commissionRule, todayIso)
-        );
+        const hydrated = rows
+          .map((p) => hydratePackageRecord(p, commissionRule, todayIso))
+          .filter(
+            (item) =>
+              resolvePackageFrontVisibility(
+                item.seatsLeft,
+                item.detailData?.showOnFront
+              ).visible
+          );
         hydrated.sort(
           (a, b) =>
             Number(b.featured) - Number(a.featured) ||
@@ -530,6 +537,8 @@ export interface NavDestinationMenu {
 export async function getNavigationMenus(): Promise<NavDestinationMenu[]> {
   let rows: Array<{
     exCities: string[];
+    seatsLeft?: number;
+    detailData?: unknown;
     destination: { slug: string; name: string; sortOrder: number };
   }> = [];
 
@@ -537,6 +546,8 @@ export async function getNavigationMenus(): Promise<NavDestinationMenu[]> {
     rows = await prisma.package.findMany({
       select: {
         exCities: true,
+        seatsLeft: true,
+        detailData: true,
         destination: {
           select: {
             slug: true,
@@ -553,6 +564,8 @@ export async function getNavigationMenus(): Promise<NavDestinationMenu[]> {
   } catch {
     rows = mapFallbackPackages().map((pkg, idx) => ({
       exCities: pkg.exCities,
+      seatsLeft: pkg.seatsLeft,
+      detailData: null,
       destination: {
         slug: pkg.destination.slug,
         name: pkg.destination.name,
@@ -567,6 +580,15 @@ export async function getNavigationMenus(): Promise<NavDestinationMenu[]> {
   >();
 
   for (const row of rows) {
+    const rawDetail = (row.detailData ?? null) as PackageDetailData | null;
+    if (
+      !resolvePackageFrontVisibility(
+        row.seatsLeft ?? 20,
+        rawDetail?.showOnFront
+      ).visible
+    ) {
+      continue;
+    }
     const slug = row.destination.slug;
     const label = row.destination.name;
     let group = bySlug.get(slug);

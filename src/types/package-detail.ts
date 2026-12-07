@@ -12,6 +12,7 @@ export interface FlightSegmentDetail {
   arrTz: string;
   note?: string | null;
   legOffsetDays?: number;
+  appliesOnDates?: string[] | null;
   airlineCode?: string;
   airlineLogo?: string | null;
 }
@@ -120,7 +121,14 @@ export interface ItineraryDayDetail {
   activities: string[];
 }
 
+export interface PaymentCancellationDetail {
+  paymentTerms: string[];
+  cancellationPolicy: string[];
+  refundPolicy?: string[];
+}
+
 export interface PackageDetailData {
+  showOnFront?: boolean | null;
   fdCode?: string;
   heroTitle?: string;
   heroDurationLine?: string;
@@ -144,4 +152,6 @@ export interface PackageDetailData {
   priceComparison: PriceComparisonDetail | null;
   expert: ExpertDetail | null;
   itineraryDays: ItineraryDayDetail[];
+  paymentCancellation?: PaymentCancellationDetail | null;
+  termsConditions?: string[];
 }

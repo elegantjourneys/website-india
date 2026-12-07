@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import {
+  calculateCommissionBreakdown,
+  resolveStartingOffer,
+} from "@/lib/commission";
+import { getCommissionRule } from "@/lib/commission-server";
+import type { PackageDetailData } from "@/types/package-detail";
 
 const inquirySchema = z.object({
   fullName: z.string().trim().min(2, "Please provide your full name."),
@@ -8,18 +14,127 @@ const inquirySchema = z.object({
   phone: z.string().trim().optional().nullable(),
   packageSlug: z.string().trim().optional().nullable(),
   destinationSlug: z.string().trim().optional().nullable(),
+  selectedPlan: z.string().trim().optional().nullable(),
+  selectedCity: z.string().trim().optional().nullable(),
   travelDate: z.string().trim().optional().nullable(),
   durationDays: z.coerce.number().int().min(2).max(45).optional().nullable(),
   guestsCount: z.coerce.number().int().min(1).max(24).default(2),
   budgetTier: z.string().trim().min(2, "Please choose a preferred investment tier."),
   travelStyle: z.string().trim().optional().nullable(),
-  notes: z.string().trim().max(2000).optional().nullable(),
+  notes: z.string().trim().max(4000).optional().nullable(),
 });
 
 function generateReferenceCode(): string {
   const year = new Date().getFullYear();
   const digits = Math.floor(1000 + Math.random() * 9000);
   return `EI-${year}-${digits}`;
+}
+
+function extractPlanCodeHint(
+  explicitPlan: string | null | undefined,
+  notes: string | null | undefined
+): string | null {
+  if (explicitPlan?.trim()) return explicitPlan.trim().toLowerCase();
+  if (!notes) return null;
+  const match = notes.match(/Plan:\s*([a-zA-Z0-9_-]+)/i);
+  return match ? match[1].trim().toLowerCase() : null;
+}
+
+function resolveRawBaseOfferForInquiry(
+  rawDetail: PackageDetailData | null,
+  fallbackPricePerGuest: number,
+  fallbackPlanTier: string | null,
+  planHint: string | null,
+  travelDate: string | null | undefined
+): {
+  basePricePerGuest: number;
+  planCode: string | null;
+  planName: string;
+} {
+  const isoDate =
+    travelDate && /^\d{4}-\d{2}-\d{2}$/.test(travelDate.trim())
+      ? travelDate.trim()
+      : undefined;
+
+  if (isoDate && rawDetail?.departureDates?.length) {
+    const exactDateRow = rawDetail.departureDates.find((d) => d.date === isoDate);
+    if (exactDateRow) {
+      const minPax = Math.max(1, rawDetail.minPax ?? 2);
+      const paxKey: "adult_1" | "adult_2" = minPax === 1 ? "adult_1" : "adult_2";
+      const baseAdult =
+        (paxKey === "adult_1" ? exactDateRow.paxPricing?.adult_1 : undefined) ??
+        exactDateRow.paxPricing?.adult_2 ??
+        exactDateRow.paxPricing?.adult_1 ??
+        exactDateRow.pricePerPerson;
+
+      const plans = rawDetail.plans ?? [];
+      const matchedPlan =
+        (planHint
+          ? plans.find(
+              (p) =>
+                p.code.toLowerCase() === planHint ||
+                p.name.toLowerCase().includes(planHint)
+            )
+          : undefined) ??
+        plans.find((p) => p.isDefault) ??
+        plans[0];
+
+      if (matchedPlan) {
+        const rawDelta =
+          (paxKey === "adult_1"
+            ? matchedPlan.priceDeltaByDate?.[isoDate]?.adult_1
+            : undefined) ??
+          matchedPlan.priceDeltaByDate?.[isoDate]?.adult_2 ??
+          matchedPlan.priceDeltaByDate?.[isoDate]?.adult_1 ??
+          matchedPlan.defaultDelta ??
+          0;
+        const delta =
+          typeof rawDelta === "number" ? rawDelta : Number(rawDelta) || 0;
+        return {
+          basePricePerGuest: Math.max(1000, Math.round(baseAdult + delta)),
+          planCode: matchedPlan.code,
+          planName: matchedPlan.name,
+        };
+      }
+
+      return {
+        basePricePerGuest: Math.max(1000, Math.round(baseAdult)),
+        planCode: null,
+        planName: fallbackPlanTier ?? "Standard",
+      };
+    }
+  }
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const offer = resolveStartingOffer(
+    rawDetail,
+    fallbackPricePerGuest,
+    fallbackPlanTier,
+    planHint,
+    todayIso
+  );
+  return {
+    basePricePerGuest:
+      offer.pricePerPerson > 0 ? offer.pricePerPerson : fallbackPricePerGuest,
+    planCode: offer.planCode,
+    planName: offer.planName,
+  };
+}
+
+async function persistPackageSnapshot(inquiryId: string, snapshot: object) {
+  try {
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "Inquiry" ADD COLUMN IF NOT EXISTS "packageSnapshot" JSONB
+    `);
+    const snapshotJson = JSON.stringify(snapshot);
+    await prisma.$executeRaw`
+      UPDATE "Inquiry"
+      SET "packageSnapshot" = ${snapshotJson}::jsonb
+      WHERE "id" = ${inquiryId}
+    `;
+  } catch {
+    // Non-fatal if column migration is restricted; core inquiry already persisted
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -45,12 +160,92 @@ export async function POST(request: NextRequest) {
 
   try {
     let packageId: string | null = null;
+    let packageSnapshot: object | null = null;
+
     if (data.packageSlug) {
-      const pkg = await prisma.package.findUnique({
-        where: { slug: data.packageSlug },
-        select: { id: true },
-      });
-      packageId = pkg?.id ?? null;
+      const [pkg, commissionRule] = await Promise.all([
+        prisma.package.findFirst({
+          where: {
+            OR: [{ slug: data.packageSlug }, { externalId: data.packageSlug }],
+          },
+          include: {
+            destination: { select: { name: true, slug: true, region: true } },
+          },
+        }),
+        getCommissionRule(),
+      ]);
+
+      if (pkg) {
+        packageId = pkg.id;
+        const d = (pkg.detailData ?? null) as PackageDetailData | null;
+        const rawItinerary = Array.isArray(pkg.itinerary)
+          ? (pkg.itinerary as Array<{
+              day?: number;
+              title?: string;
+              description?: string;
+            }>)
+          : [];
+        const itineraryDays =
+          d?.itineraryDays && d.itineraryDays.length > 0
+            ? d.itineraryDays.slice(0, 12)
+            : rawItinerary.slice(0, 12).map((dayItem, idx) => ({
+                day: Number(dayItem.day ?? idx + 1),
+                title: String(dayItem.title ?? `Day ${idx + 1}`),
+                activities: dayItem.description ? [String(dayItem.description)] : [],
+              }));
+
+        const planHint = extractPlanCodeHint(data.selectedPlan, data.notes);
+        const rawOffer = resolveRawBaseOfferForInquiry(
+          d,
+          pkg.pricePerGuest,
+          pkg.planTier,
+          planHint,
+          data.travelDate
+        );
+        const commBreakdown = calculateCommissionBreakdown(
+          rawOffer.basePricePerGuest,
+          commissionRule
+        );
+
+        packageSnapshot = {
+          slug: pkg.slug,
+          title: pkg.title,
+          subtitle: pkg.subtitle,
+          overview: pkg.overview,
+          heroImage: pkg.heroImage,
+          destinationName: pkg.destination?.name ?? "India",
+          routeLabel: pkg.routeLabel,
+          travelWindow: pkg.travelWindow,
+          flightInfo: pkg.flightInfo,
+          hotelTier: pkg.hotelTier,
+          mealPlan: pkg.mealPlan,
+          sightseeingTag: pkg.sightseeingTag,
+          pricePerGuest: commBreakdown.basePrice,
+          basePricePerGuest: commBreakdown.basePrice,
+          commissionAmount: commBreakdown.commissionAmount,
+          commissionPricePerGuest: commBreakdown.finalPrice,
+          commissionAppliedType: commBreakdown.appliedType,
+          commissionAppliedLabel: commBreakdown.appliedLabel,
+          commissionRuleMode: commissionRule.enabled
+            ? commissionRule.mode
+            : "PAUSED",
+          selectedPlan: rawOffer.planName,
+          selectedPlanCode: rawOffer.planCode,
+          selectedCity: data.selectedCity || null,
+          pricingCapturedAt: new Date().toISOString(),
+          durationDays: pkg.durationDays,
+          seatsLeft: pkg.seatsLeft,
+          seatsTotal: pkg.seatsTotal,
+          highlights: pkg.highlights,
+          inclusions:
+            d?.inclusions && d.inclusions.length > 0
+              ? d.inclusions
+              : pkg.inclusions,
+          exclusions: d?.exclusions ?? [],
+          itineraryDays,
+          paymentCancellation: d?.paymentCancellation ?? null,
+        };
+      }
     }
 
     const inquiry = await prisma.inquiry.create({
@@ -78,6 +273,10 @@ export async function POST(request: NextRequest) {
         createdAt: true,
       },
     });
+
+    if (packageSnapshot) {
+      await persistPackageSnapshot(inquiry.id, packageSnapshot);
+    }
 
     return NextResponse.json({ inquiry }, { status: 201 });
   } catch (error) {
@@ -123,16 +322,17 @@ export async function GET(request: NextRequest) {
 
     if (!inquiry) {
       return NextResponse.json(
-        { error: `No concierge request found for reference ${ref}.` },
+        { error: "No inquiry found for that reference code." },
         { status: 404 }
       );
     }
 
     return NextResponse.json({ inquiry });
-  } catch {
+  } catch (error) {
+    console.error("Failed to look up inquiry in PostgreSQL:", error);
     return NextResponse.json(
-      { error: "PostgreSQL database connection unavailable." },
-      { status: 503 }
+      { error: "Unable to query database right now." },
+      { status: 500 }
     );
   }
 }

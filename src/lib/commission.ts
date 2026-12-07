@@ -1,6 +1,16 @@
 import type { PackageDetailData } from "@/types/package-detail";
 
-export type CommissionMode = "TIERED" | "PERCENT" | "FLAT";
+export type CommissionMode = "CONDITIONS" | "TIERED" | "PERCENT" | "FLAT";
+
+export type CommissionValueType = "FLAT" | "PERCENT";
+
+export interface CommissionCondition {
+  id: string;
+  minPrice: number;
+  maxPrice: number | null;
+  type: CommissionValueType;
+  value: number;
+}
 
 export interface CommissionRuleDTO {
   id: string;
@@ -9,29 +19,80 @@ export interface CommissionRuleDTO {
   thresholdAmount: number;
   percentRate: number;
   flatAmount: number;
+  conditions: CommissionCondition[];
   updatedAt: string;
 }
+
+export const DEFAULT_COMMISSION_CONDITIONS: CommissionCondition[] = [
+  { id: "cond-1", minPrice: 1, maxPrice: 20000, type: "FLAT", value: 10000 },
+  { id: "cond-2", minPrice: 20001, maxPrice: 40000, type: "FLAT", value: 15000 },
+  { id: "cond-3", minPrice: 40001, maxPrice: null, type: "PERCENT", value: 15 },
+];
 
 export const DEFAULT_COMMISSION_RULE: CommissionRuleDTO = {
   id: "default",
   enabled: false,
-  mode: "TIERED",
+  mode: "CONDITIONS",
   thresholdAmount: 100000,
   percentRate: 5,
   flatAmount: 5000,
+  conditions: DEFAULT_COMMISSION_CONDITIONS,
   updatedAt: new Date(0).toISOString(),
 };
 
 export interface CommissionBreakdown {
   basePrice: number;
   appliedType: "NONE" | "PERCENT" | "FLAT";
+  appliedLabel: string;
   commissionAmount: number;
   finalPrice: number;
 }
 
 export function normalizeCommissionMode(raw: string | undefined): CommissionMode {
-  if (raw === "PERCENT" || raw === "FLAT" || raw === "TIERED") return raw;
+  if (
+    raw === "CONDITIONS" ||
+    raw === "PERCENT" ||
+    raw === "FLAT" ||
+    raw === "TIERED"
+  ) {
+    return raw;
+  }
   return "TIERED";
+}
+
+export function normalizeCommissionConditions(
+  raw: unknown
+): CommissionCondition[] {
+  if (!Array.isArray(raw)) return [];
+  const normalized: CommissionCondition[] = [];
+  raw.forEach((item, idx) => {
+    if (!item || typeof item !== "object") return;
+    const rec = item as Record<string, unknown>;
+    const minPrice = Math.max(0, Math.round(Number(rec.minPrice ?? 0) || 0));
+    const rawMax = rec.maxPrice;
+    const parsedMax =
+      rawMax === null || rawMax === undefined || rawMax === ""
+        ? null
+        : Math.max(minPrice, Math.round(Number(rawMax) || minPrice));
+    const type: CommissionValueType =
+      rec.type === "FLAT" ? "FLAT" : "PERCENT";
+    const value = Math.max(0, Number(rec.value ?? 0) || 0);
+    normalized.push({
+      id: typeof rec.id === "string" && rec.id.trim() ? rec.id : `cond-${idx + 1}`,
+      minPrice,
+      maxPrice: parsedMax,
+      type,
+      value: type === "FLAT" ? Math.round(value) : Math.min(500, value),
+    });
+  });
+  return normalized;
+}
+
+function formatRangeShort(minPrice: number, maxPrice: number | null): string {
+  const minStr = `₹${minPrice.toLocaleString("en-IN")}`;
+  return maxPrice === null
+    ? `${minStr}+`
+    : `${minStr}–₹${maxPrice.toLocaleString("en-IN")}`;
 }
 
 export function calculateCommissionBreakdown(
@@ -43,8 +104,43 @@ export function calculateCommissionBreakdown(
     return {
       basePrice: cleanBase,
       appliedType: "NONE",
+      appliedLabel: "Paused (0)",
       commissionAmount: 0,
       finalPrice: cleanBase,
+    };
+  }
+
+  if (rule.mode === "CONDITIONS" && Array.isArray(rule.conditions) && rule.conditions.length > 0) {
+    const matched = rule.conditions.find(
+      (c) =>
+        cleanBase >= c.minPrice &&
+        (c.maxPrice === null || cleanBase <= c.maxPrice)
+    );
+
+    if (!matched) {
+      return {
+        basePrice: cleanBase,
+        appliedType: "NONE",
+        appliedLabel: "No matching slab",
+        commissionAmount: 0,
+        finalPrice: cleanBase,
+      };
+    }
+
+    const useFlat = matched.type === "FLAT";
+    const commissionAmount = useFlat
+      ? Math.max(0, Math.round(matched.value))
+      : Math.max(0, Math.round((cleanBase * Math.max(0, matched.value)) / 100));
+    const rangeTag = formatRangeShort(matched.minPrice, matched.maxPrice);
+
+    return {
+      basePrice: cleanBase,
+      appliedType: matched.type,
+      appliedLabel: useFlat
+        ? `Flat +₹${commissionAmount.toLocaleString("en-IN")} (${rangeTag})`
+        : `${matched.value}% (${rangeTag})`,
+      commissionAmount,
+      finalPrice: cleanBase + commissionAmount,
     };
   }
 
@@ -64,6 +160,9 @@ export function calculateCommissionBreakdown(
   return {
     basePrice: cleanBase,
     appliedType: useFlat ? "FLAT" : "PERCENT",
+    appliedLabel: useFlat
+      ? `Flat +₹${Math.round(rule.flatAmount).toLocaleString("en-IN")}`
+      : `${rule.percentRate}% Markup`,
     commissionAmount,
     finalPrice: cleanBase + commissionAmount,
   };

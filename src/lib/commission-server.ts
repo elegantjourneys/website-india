@@ -1,7 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import {
+  DEFAULT_COMMISSION_CONDITIONS,
   DEFAULT_COMMISSION_RULE,
+  normalizeCommissionConditions,
   normalizeCommissionMode,
+  type CommissionCondition,
   type CommissionRuleDTO,
 } from "@/lib/commission";
 
@@ -12,49 +15,55 @@ interface RawCommissionRow {
   thresholdAmount: number;
   percentRate: number;
   flatAmount: number;
+  conditions?: unknown;
   updatedAt: Date | string;
+}
+
+function mapCommissionRow(row: RawCommissionRow): CommissionRuleDTO {
+  const parsedConditions = normalizeCommissionConditions(row.conditions);
+  return {
+    id: row.id,
+    enabled: Boolean(row.enabled),
+    mode: normalizeCommissionMode(row.mode),
+    thresholdAmount: Number(row.thresholdAmount),
+    percentRate: Number(row.percentRate),
+    flatAmount: Number(row.flatAmount),
+    conditions:
+      parsedConditions.length > 0
+        ? parsedConditions
+        : DEFAULT_COMMISSION_CONDITIONS,
+    updatedAt:
+      row.updatedAt instanceof Date
+        ? row.updatedAt.toISOString()
+        : new Date(row.updatedAt).toISOString(),
+  };
 }
 
 export async function getCommissionRule(): Promise<CommissionRuleDTO> {
   try {
-    const delegate = (
-      prisma as unknown as {
-        commissionRule?: {
-          findUnique: (args: {
-            where: { id: string };
-          }) => Promise<RawCommissionRow | null>;
-        };
-      }
-    ).commissionRule;
-
     let row: RawCommissionRow | null = null;
-    if (delegate) {
-      row = await delegate.findUnique({ where: { id: "default" } });
-    } else {
+    try {
       const rows = await prisma.$queryRaw<RawCommissionRow[]>`
-        SELECT "id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "updatedAt"
+        SELECT "id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "conditions", "updatedAt"
         FROM "CommissionRule"
         WHERE "id" = 'default'
         LIMIT 1
       `;
       row = rows[0] ?? null;
+    } catch {
+      const legacyRows = await prisma.$queryRaw<RawCommissionRow[]>`
+        SELECT "id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "updatedAt"
+        FROM "CommissionRule"
+        WHERE "id" = 'default'
+        LIMIT 1
+      `;
+      row = legacyRows[0] ?? null;
     }
 
     if (!row) {
       return DEFAULT_COMMISSION_RULE;
     }
-    return {
-      id: row.id,
-      enabled: Boolean(row.enabled),
-      mode: normalizeCommissionMode(row.mode),
-      thresholdAmount: Number(row.thresholdAmount),
-      percentRate: Number(row.percentRate),
-      flatAmount: Number(row.flatAmount),
-      updatedAt:
-        row.updatedAt instanceof Date
-          ? row.updatedAt.toISOString()
-          : new Date(row.updatedAt).toISOString(),
-    };
+    return mapCommissionRow(row);
   } catch {
     return DEFAULT_COMMISSION_RULE;
   }
@@ -65,44 +74,17 @@ async function ensureCommissionTable() {
     CREATE TABLE IF NOT EXISTS "CommissionRule" (
       "id" TEXT PRIMARY KEY,
       "enabled" BOOLEAN NOT NULL DEFAULT false,
-      "mode" TEXT NOT NULL DEFAULT 'TIERED',
+      "mode" TEXT NOT NULL DEFAULT 'CONDITIONS',
       "thresholdAmount" INTEGER NOT NULL DEFAULT 100000,
       "percentRate" DOUBLE PRECISION NOT NULL DEFAULT 5,
       "flatAmount" INTEGER NOT NULL DEFAULT 5000,
+      "conditions" JSONB,
       "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
   `);
-}
-
-async function upsertCommissionRuleViaRawSql(input: {
-  enabled: boolean;
-  mode: string;
-  thresholdAmount: number;
-  percentRate: number;
-  flatAmount: number;
-}): Promise<RawCommissionRow> {
-  await ensureCommissionTable();
-  await prisma.$executeRaw`
-    INSERT INTO "CommissionRule" ("id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "updatedAt")
-    VALUES ('default', ${input.enabled}, ${input.mode}, ${input.thresholdAmount}, ${input.percentRate}, ${input.flatAmount}, NOW())
-    ON CONFLICT ("id") DO UPDATE SET
-      "enabled" = EXCLUDED."enabled",
-      "mode" = EXCLUDED."mode",
-      "thresholdAmount" = EXCLUDED."thresholdAmount",
-      "percentRate" = EXCLUDED."percentRate",
-      "flatAmount" = EXCLUDED."flatAmount",
-      "updatedAt" = NOW()
-  `;
-  const rows = await prisma.$queryRaw<RawCommissionRow[]>`
-    SELECT "id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "updatedAt"
-    FROM "CommissionRule"
-    WHERE "id" = 'default'
-    LIMIT 1
-  `;
-  if (!rows[0]) {
-    throw new Error("Unable to persist CommissionRule row.");
-  }
-  return rows[0];
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "CommissionRule" ADD COLUMN IF NOT EXISTS "conditions" JSONB
+  `);
 }
 
 export async function upsertCommissionRule(input: {
@@ -111,83 +93,39 @@ export async function upsertCommissionRule(input: {
   thresholdAmount: number;
   percentRate: number;
   flatAmount: number;
+  conditions?: CommissionCondition[];
 }): Promise<CommissionRuleDTO> {
   const mode = normalizeCommissionMode(input.mode);
-  const delegate = (
-    prisma as unknown as {
-      commissionRule?: {
-        upsert: (args: {
-          where: { id: string };
-          update: {
-            enabled: boolean;
-            mode: string;
-            thresholdAmount: number;
-            percentRate: number;
-            flatAmount: number;
-          };
-          create: {
-            id: string;
-            enabled: boolean;
-            mode: string;
-            thresholdAmount: number;
-            percentRate: number;
-            flatAmount: number;
-          };
-        }) => Promise<RawCommissionRow>;
-      };
-    }
-  ).commissionRule;
+  const cleanConditions = normalizeCommissionConditions(input.conditions);
+  const finalConditions =
+    cleanConditions.length > 0 ? cleanConditions : DEFAULT_COMMISSION_CONDITIONS;
 
-  let row: RawCommissionRow;
-  if (delegate) {
-    try {
-      row = await delegate.upsert({
-        where: { id: "default" },
-        update: {
-          enabled: input.enabled,
-          mode,
-          thresholdAmount: input.thresholdAmount,
-          percentRate: input.percentRate,
-          flatAmount: input.flatAmount,
-        },
-        create: {
-          id: "default",
-          enabled: input.enabled,
-          mode,
-          thresholdAmount: input.thresholdAmount,
-          percentRate: input.percentRate,
-          flatAmount: input.flatAmount,
-        },
-      });
-    } catch {
-      row = await upsertCommissionRuleViaRawSql({
-        enabled: input.enabled,
-        mode,
-        thresholdAmount: input.thresholdAmount,
-        percentRate: input.percentRate,
-        flatAmount: input.flatAmount,
-      });
-    }
-  } else {
-    row = await upsertCommissionRuleViaRawSql({
-      enabled: input.enabled,
-      mode,
-      thresholdAmount: input.thresholdAmount,
-      percentRate: input.percentRate,
-      flatAmount: input.flatAmount,
-    });
+  await ensureCommissionTable();
+  const conditionsJson = JSON.stringify(finalConditions);
+
+  await prisma.$executeRaw`
+    INSERT INTO "CommissionRule" ("id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "conditions", "updatedAt")
+    VALUES ('default', ${input.enabled}, ${mode}, ${input.thresholdAmount}, ${input.percentRate}, ${input.flatAmount}, ${conditionsJson}::jsonb, NOW())
+    ON CONFLICT ("id") DO UPDATE SET
+      "enabled" = EXCLUDED."enabled",
+      "mode" = EXCLUDED."mode",
+      "thresholdAmount" = EXCLUDED."thresholdAmount",
+      "percentRate" = EXCLUDED."percentRate",
+      "flatAmount" = EXCLUDED."flatAmount",
+      "conditions" = EXCLUDED."conditions",
+      "updatedAt" = NOW()
+  `;
+
+  const rows = await prisma.$queryRaw<RawCommissionRow[]>`
+    SELECT "id", "enabled", "mode", "thresholdAmount", "percentRate", "flatAmount", "conditions", "updatedAt"
+    FROM "CommissionRule"
+    WHERE "id" = 'default'
+    LIMIT 1
+  `;
+
+  if (!rows[0]) {
+    throw new Error("Unable to persist CommissionRule row.");
   }
 
-  return {
-    id: row.id,
-    enabled: Boolean(row.enabled),
-    mode: normalizeCommissionMode(row.mode),
-    thresholdAmount: Number(row.thresholdAmount),
-    percentRate: Number(row.percentRate),
-    flatAmount: Number(row.flatAmount),
-    updatedAt:
-      row.updatedAt instanceof Date
-        ? row.updatedAt.toISOString()
-        : new Date(row.updatedAt).toISOString(),
-  };
+  return mapCommissionRow(rows[0]);
 }

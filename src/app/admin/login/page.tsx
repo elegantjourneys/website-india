@@ -1,8 +1,5 @@
 import { redirect } from "next/navigation";
-import {
-  getAdminSession,
-  getConfiguredAdminCredentials,
-} from "@/lib/admin-auth";
+import { getAdminSession } from "@/lib/admin-auth";
 import { AdminLoginClient } from "@/components/AdminLoginClient";
 
 export const dynamic = "force-dynamic";
@@ -13,6 +10,5 @@ export default async function AdminLoginPage() {
     redirect("/admin");
   }
 
-  const { email } = getConfiguredAdminCredentials();
-  return <AdminLoginClient defaultEmailHint={email} />;
+  return <AdminLoginClient />;
 }

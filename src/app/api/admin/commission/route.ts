@@ -7,12 +7,21 @@ import {
   upsertCommissionRule,
 } from "@/lib/commission-server";
 
+const conditionSchema = z.object({
+  id: z.string().trim().min(1),
+  minPrice: z.number().int().min(0).max(100000000),
+  maxPrice: z.number().int().min(0).max(100000000).nullable(),
+  type: z.enum(["FLAT", "PERCENT"]),
+  value: z.number().min(0).max(10000000),
+});
+
 const commissionSchema = z.object({
   enabled: z.boolean(),
-  mode: z.enum(["TIERED", "PERCENT", "FLAT"]),
+  mode: z.enum(["CONDITIONS", "TIERED", "PERCENT", "FLAT"]),
   thresholdAmount: z.number().int().min(0).max(10000000),
   percentRate: z.number().min(0).max(100),
   flatAmount: z.number().int().min(0).max(1000000),
+  conditions: z.array(conditionSchema).max(30).optional(),
 });
 
 export async function GET() {

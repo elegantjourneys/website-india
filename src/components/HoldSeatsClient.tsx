@@ -168,6 +168,8 @@ export function HoldSeatsClient({
           phone: mobile.trim(),
           packageSlug: activePkg.slug,
           destinationSlug: activePkg.destination.slug,
+          selectedPlan: initialPlan || undefined,
+          selectedCity: initialCity || undefined,
           travelDate: selectedDate || activePkg.travelWindow || "TBD",
           durationDays: activePkg.durationDays,
           guestsCount: seats,
@@ -761,11 +763,11 @@ export function HoldSeatsClient({
                     +91 98115 39696
                   </a>
                   <a
-                    href="mailto:info@elegantjourneys.in"
+                    href="mailto:sales@elegantjourneys.in"
                     className="inline-flex items-center gap-1.5 transition hover:text-[#8F6327]"
                   >
                     <Mail className="h-3.5 w-3.5 text-[#8F6327]" />
-                    info@elegantjourneys.in
+                    sales@elegantjourneys.in
                   </a>
                 </div>
               </div>

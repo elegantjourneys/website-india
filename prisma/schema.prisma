@@ -103,6 +103,7 @@ model Inquiry {
   budgetTier      String
   travelStyle     String?
   notes           String?
+  packageSnapshot Json?
   status          String   @default("NEW")
   createdAt       DateTime @default(now())
 
@@ -152,5 +153,6 @@ model CommissionRule {
   thresholdAmount Int      @default(100000)
   percentRate     Float    @default(5)
   flatAmount      Int      @default(5000)
+  conditions      Json?
   updatedAt       DateTime @updatedAt
 }

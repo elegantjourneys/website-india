@@ -1,4 +1,8 @@
 import { prisma } from "@/lib/prisma";
+import {
+  resolvePackageFrontVisibility,
+  type FrontVisibilityReason,
+} from "@/lib/seat-availability";
 import type { PackageDetailData } from "@/types/package-detail";
 
 export interface SyncLogItem {
@@ -25,7 +29,11 @@ export interface PackageSyncSummary {
   sourceUrl: string | null;
   heroImage: string;
   pricePerGuest: number;
+  seatsLeft: number;
   hasMultiplePlans: boolean;
+  showOnFront: boolean | null;
+  isVisibleOnFront: boolean;
+  frontVisibilityReason: FrontVisibilityReason;
   lastSyncedAt: string | null;
   plansCount: number;
   planLabels: string[];
@@ -67,6 +75,7 @@ export async function getSyncDashboardSnapshot(): Promise<{
     sourceUrl?: string | null;
     heroImage: string;
     pricePerGuest: number;
+    seatsLeft?: number;
     hasMultiplePlans: boolean;
     lastSyncedAt?: Date | null;
     detailData?: unknown;
@@ -91,6 +100,7 @@ export async function getSyncDashboardSnapshot(): Promise<{
           sourceUrl: true,
           heroImage: true,
           pricePerGuest: true,
+          seatsLeft: true,
           hasMultiplePlans: true,
           lastSyncedAt: true,
           detailData: true,
@@ -131,6 +141,7 @@ export async function getSyncDashboardSnapshot(): Promise<{
           title: true,
           heroImage: true,
           pricePerGuest: true,
+          seatsLeft: true,
           hasMultiplePlans: true,
           destination: { select: { name: true } },
         },
@@ -176,6 +187,9 @@ export async function getSyncDashboardSnapshot(): Promise<{
       0
     );
 
+    const seatsLeft = Number(p.seatsLeft ?? 0);
+    const frontState = resolvePackageFrontVisibility(seatsLeft, d?.showOnFront);
+
     return {
       id: p.id,
       slug: p.slug,
@@ -185,7 +199,11 @@ export async function getSyncDashboardSnapshot(): Promise<{
       sourceUrl: p.sourceUrl ?? null,
       heroImage: p.heroImage,
       pricePerGuest: p.pricePerGuest,
+      seatsLeft,
       hasMultiplePlans: Boolean(p.hasMultiplePlans),
+      showOnFront: d?.showOnFront ?? null,
+      isVisibleOnFront: frontState.visible,
+      frontVisibilityReason: frontState.reason,
       lastSyncedAt: p.lastSyncedAt ? p.lastSyncedAt.toISOString() : null,
       plansCount: plans.length,
       planLabels: plans.map((pl) => pl.name),

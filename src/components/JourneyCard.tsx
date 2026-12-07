@@ -10,17 +10,14 @@ import {
   Utensils,
 } from "lucide-react";
 import type { PackageDTO } from "@/lib/queries";
+import { getSeatAvailabilityVisual } from "@/lib/seat-availability";
 
 export function JourneyCard({ pkg }: { pkg: PackageDTO }) {
   const badges = pkg.badges ?? [];
   const exCities = pkg.exCities ?? [];
   const seatsLeft = pkg.seatsLeft ?? 20;
   const seatsTotal = pkg.seatsTotal ?? 40;
-  const fillPercent = Math.min(
-    100,
-    Math.max(8, Math.round(((seatsTotal - seatsLeft) / Math.max(1, seatsTotal)) * 100))
-  );
-  const lowSeats = seatsLeft <= 10;
+  const seatStatus = getSeatAvailabilityVisual(seatsLeft, seatsTotal);
 
   const targetPlan = pkg.startingPlanCode || "combo";
   const detailHref = pkg.hasMultiplePlans
@@ -133,25 +130,17 @@ export function JourneyCard({ pkg }: { pkg: PackageDTO }) {
             </p>
           )}
           <div className="flex items-center justify-between text-[11px]">
-            <span
-              className={
-                lowSeats
-                  ? "font-bold text-rose-600"
-                  : "font-semibold text-emerald-700"
-              }
-            >
-              {lowSeats ? `Only ${seatsLeft} seats left` : `${seatsLeft} seats left`}
+            <span className={`font-semibold ${seatStatus.textClass}`}>
+              {seatStatus.label}
             </span>
-            <span className="font-medium text-slate-500">{seatsTotal} total</span>
+            <span className="font-medium text-slate-500">
+              {seatStatus.seatsTotal} total
+            </span>
           </div>
           <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-200/80">
             <div
-              className={`h-full rounded-full transition-all ${
-                lowSeats
-                  ? "bg-gradient-to-r from-orange-500 to-rose-500"
-                  : "bg-gradient-to-r from-emerald-500 to-teal-600"
-              }`}
-              style={{ width: `${fillPercent}%` }}
+              className={`h-full rounded-full transition-all ${seatStatus.barClass}`}
+              style={{ width: `${seatStatus.barWidthPercent}%` }}
             />
           </div>
         </div>

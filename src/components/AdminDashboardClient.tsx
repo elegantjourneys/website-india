@@ -11,12 +11,13 @@ import {
   CalendarCheck,
   CheckCircle2,
   Clock,
-  Compass,
   ExternalLink,
+  Eye,
+  EyeOff,
+  FileText,
   Globe2,
   History,
   Image as ImageIcon,
-  Inbox,
   IndianRupee,
   Layers,
   LayoutDashboard,
@@ -26,14 +27,17 @@ import {
   MapPin,
   Menu,
   Package as PackageIcon,
+  Pencil,
   Percent,
   Plane,
+  Plus,
   RefreshCw,
   Save,
   Search,
   ShieldCheck,
   Sliders,
   Sparkles,
+  Trash2,
   Users,
   X,
   XCircle,
@@ -44,8 +48,12 @@ import type {
   AdminSubscriberItem,
 } from "@/lib/admin-queries";
 import type { PackageSyncSummary, SyncLogItem } from "@/lib/sync-queries";
+import { AdminPackageEditorModal } from "@/components/AdminPackageEditorModal";
+import { AdminInquiryDetailModal } from "@/components/AdminInquiryDetailModal";
 import {
   calculateCommissionBreakdown,
+  DEFAULT_COMMISSION_CONDITIONS,
+  type CommissionCondition,
   type CommissionMode,
   type CommissionRuleDTO,
 } from "@/lib/commission";
@@ -125,6 +133,14 @@ export function AdminDashboardClient({
 
   const [pkgSearch, setPkgSearch] = useState("");
   const [pkgFilter, setPkgFilter] = useState<"ALL" | "MULTI" | "SINGLE">("ALL");
+  const [frontFilter, setFrontFilter] = useState<"ALL" | "SHOWN" | "HIDDEN">(
+    "ALL"
+  );
+  const [editingPackageId, setEditingPackageId] = useState<string | null>(null);
+  const [inspectingInquiryId, setInspectingInquiryId] = useState<string | null>(
+    null
+  );
+  const [togglingFrontId, setTogglingFrontId] = useState<string | null>(null);
   const [inqFilter, setInqFilter] = useState<
     "ALL" | "SEAT_HOLD" | "INQUIRY" | "NEW" | "CONFIRMED"
   >("ALL");
@@ -156,6 +172,65 @@ export function AdminDashboardClient({
       setPackages(data.packages ?? []);
       setLogs(data.logs ?? []);
     }
+  }
+
+  async function handleToggleFrontShow(
+    pkg: PackageSyncSummary,
+    explicitShowOnFront?: boolean | null
+  ) {
+    const nextValue =
+      explicitShowOnFront !== undefined
+        ? explicitShowOnFront
+        : !pkg.isVisibleOnFront;
+    setTogglingFrontId(pkg.id);
+    setToast(null);
+    try {
+      const res = await fetch(`/api/admin/packages/${pkg.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ showOnFront: nextValue }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.summary) {
+        setToast({
+          type: "error",
+          text: data.error ?? "Failed to update frontend visibility.",
+        });
+        return;
+      }
+      const updatedSummary = data.summary as PackageSyncSummary;
+      setPackages((prev) =>
+        prev.map((item) => (item.id === pkg.id ? updatedSummary : item))
+      );
+      setToast({
+        type: "success",
+        text:
+          nextValue === null
+            ? `${pkg.title} reset to automatic visibility (hides if ≤2 seats left).`
+            : updatedSummary.isVisibleOnFront
+            ? `${pkg.title} is now visible on the storefront.`
+            : `${pkg.title} is now hidden from the storefront.`,
+      });
+    } catch {
+      setToast({
+        type: "error",
+        text: "Network error updating frontend visibility.",
+      });
+    } finally {
+      setTogglingFrontId(null);
+    }
+  }
+
+  function handlePackageEdited(updatedSummary: PackageSyncSummary) {
+    setPackages((prev) =>
+      prev.map((item) =>
+        item.id === updatedSummary.id ? updatedSummary : item
+      )
+    );
+    setToast({
+      type: "success",
+      text: `Updated ${updatedSummary.title} and published to storefront.`,
+    });
   }
 
   async function handleTriggerSync(packageSlug?: string) {
@@ -244,6 +319,18 @@ export function AdminDashboardClient({
           thresholdAmount: Number(payload.thresholdAmount) || 0,
           percentRate: Number(payload.percentRate) || 0,
           flatAmount: Number(payload.flatAmount) || 0,
+          conditions: (
+            payload.conditions ?? DEFAULT_COMMISSION_CONDITIONS
+          ).map((c) => ({
+            id: c.id,
+            minPrice: Math.max(0, Math.round(Number(c.minPrice) || 0)),
+            maxPrice:
+              c.maxPrice === null || c.maxPrice === undefined
+                ? null
+                : Math.max(0, Math.round(Number(c.maxPrice) || 0)),
+            type: c.type === "FLAT" ? "FLAT" : "PERCENT",
+            value: Math.max(0, Number(c.value) || 0),
+          })),
         }),
       });
       const rawText = await res.text();
@@ -300,48 +387,93 @@ export function AdminDashboardClient({
     ...destinations.map((d) => d.packageCount)
   );
 
-  const navItems: {
-    key: AdminTab;
-    label: string;
-    icon: typeof LayoutDashboard;
-    badge?: number | string;
+  const navGroups: {
+    groupLabel: string;
+    items: {
+      key: AdminTab;
+      label: string;
+      hint: string;
+      icon: typeof LayoutDashboard;
+      iconBox: string;
+      activeIconBox: string;
+      badge?: number | string;
+      badgeTone?: "emerald" | "rose" | "neutral";
+    }[];
   }[] = [
-    { key: "overview", label: "Overview", icon: LayoutDashboard },
     {
-      key: "inquiries",
-      label: "Seat Holds & Leads",
-      icon: Inbox,
-      badge: inquiries.length,
+      groupLabel: "Operations",
+      items: [
+        {
+          key: "overview",
+          label: "Overview",
+          hint: "Metrics & quick actions",
+          icon: LayoutDashboard,
+          iconBox: "bg-sky-500/15 text-sky-300",
+          activeIconBox: "bg-sky-500 text-white",
+        },
+        {
+          key: "inquiries",
+          label: "Seat Holds & Leads",
+          hint: "24h holds & callbacks",
+          icon: CalendarCheck,
+          iconBox: "bg-amber-500/15 text-amber-300",
+          activeIconBox: "bg-amber-500 text-white",
+          badge: inquiries.length,
+          badgeTone: newLeadCount > 0 ? "rose" : "neutral",
+        },
+        {
+          key: "packages",
+          label: "Packages & Plans",
+          hint: "Edit, visibility & tiers",
+          icon: PackageIcon,
+          iconBox: "bg-indigo-500/15 text-indigo-300",
+          activeIconBox: "bg-indigo-500 text-white",
+          badge: packages.length,
+        },
+      ],
     },
     {
-      key: "packages",
-      label: "Packages & Plans",
-      icon: PackageIcon,
-      badge: packages.length,
-    },
-    {
-      key: "commission",
-      label: "Commission Rules",
-      icon: Percent,
-      badge: commissionRule.enabled ? "Active" : "Off",
-    },
-    {
-      key: "sync",
-      label: "Sync History",
-      icon: History,
-      badge: logs.length,
-    },
-    {
-      key: "audience",
-      label: "Destinations & Content",
-      icon: Globe2,
-      badge: destinations.length,
+      groupLabel: "Pricing & Catalog",
+      items: [
+        {
+          key: "commission",
+          label: "Commission Rules",
+          hint: "Dynamic markup slabs",
+          icon: Percent,
+          iconBox: "bg-emerald-500/15 text-emerald-300",
+          activeIconBox: "bg-emerald-500 text-white",
+          badge: commissionRule.enabled ? "Active" : "Off",
+          badgeTone: commissionRule.enabled ? "emerald" : "neutral",
+        },
+        {
+          key: "sync",
+          label: "Sync History",
+          hint: "Catalog refresh logs",
+          icon: History,
+          iconBox: "bg-violet-500/15 text-violet-300",
+          activeIconBox: "bg-violet-500 text-white",
+          badge: logs.length,
+        },
+        {
+          key: "audience",
+          label: "Destinations & Content",
+          hint: "Regions & subscribers",
+          icon: Globe2,
+          iconBox: "bg-teal-500/15 text-teal-300",
+          activeIconBox: "bg-teal-500 text-white",
+          badge: destinations.length,
+        },
+      ],
     },
   ];
+
+  const navItems = navGroups.flatMap((g) => g.items);
 
   const filteredPackages = packages.filter((p) => {
     if (pkgFilter === "MULTI" && p.plansCount <= 1) return false;
     if (pkgFilter === "SINGLE" && p.plansCount > 1) return false;
+    if (frontFilter === "SHOWN" && !p.isVisibleOnFront) return false;
+    if (frontFilter === "HIDDEN" && p.isVisibleOnFront) return false;
     const q = pkgSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -377,127 +509,159 @@ export function AdminDashboardClient({
 
   return (
     <div className="flex min-h-screen bg-[#F4F6FA] text-slate-900">
-      {/* Dark Left Sidebar (Desktop + Slide-over Mobile) */}
+      {mobileNavOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-30 bg-slate-950/50 backdrop-blur-xs lg:hidden"
+        />
+      )}
+
+      {/* Executive Heritage Navy Left Sidebar (Desktop + Slide-over Mobile) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col justify-between bg-[#0B1120] text-slate-200 transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col justify-between border-r border-[#23395B] bg-gradient-to-b from-[#162742] via-[#122038] to-[#0D1829] text-slate-200 shadow-xl transition-transform duration-200 lg:static lg:translate-x-0 ${
           mobileNavOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
-        <div className="flex flex-col p-5">
-          {/* Logo inside crisp white surface badge */}
+        <div className="flex flex-col overflow-y-auto p-5">
+          {/* Brand Logo */}
           <div className="flex items-center justify-between gap-2">
             <Link
               href="/"
-              className="inline-flex items-center rounded-xl bg-white px-3.5 py-2 shadow-sm"
+              className="inline-flex items-center rounded-xl border border-white/15 bg-white px-3.5 py-2 shadow-sm transition hover:opacity-95"
             >
               <Image
                 src="/images/logo-ej.webp"
                 alt="Elegant Journeys"
                 width={150}
                 height={34}
-                className="h-8 w-auto object-contain"
+                className="h-7 w-auto object-contain"
               />
             </Link>
             <button
               type="button"
               onClick={() => setMobileNavOpen(false)}
               aria-label="Close sidebar"
-              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
+              className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white lg:hidden"
             >
               <X className="h-5 w-5" />
             </button>
           </div>
 
-          <div className="mt-5 flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2 text-[11px]">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" />
-            <span className="font-medium text-slate-300">
-              Admin Workspace Active
+          <div className="mt-4 flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-[11px]">
+            <span className="inline-flex items-center gap-2 font-medium text-slate-200">
+              <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.7)]" />
+              Workspace Live
+            </span>
+            <span className="rounded bg-[#B4833E]/20 px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wider text-[#F3D9AD] uppercase">
+              Admin
             </span>
           </div>
 
-          {/* Navigation Menu */}
-          <nav aria-label="Admin navigation" className="mt-6 space-y-1.5">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.key;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(item.key);
-                    setMobileNavOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 text-left text-xs font-semibold transition ${
-                    active
-                      ? "bg-blue-600 text-white shadow-sm shadow-blue-900/40"
-                      : "text-slate-300 hover:bg-slate-800/80 hover:text-white"
-                  }`}
-                >
-                  <span className="flex items-center gap-3">
-                    <Icon className="h-4 w-4 shrink-0" />
-                    {item.label}
-                  </span>
-                  {item.badge !== undefined && (
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                        active
-                          ? "bg-white/20 text-white"
-                          : "bg-slate-800 text-slate-300"
-                      }`}
-                    >
-                      {item.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          {/* Grouped Navigation Menu */}
+          <nav aria-label="Admin navigation" className="mt-5 space-y-5">
+            {navGroups.map((group) => (
+              <div key={group.groupLabel}>
+                <span className="px-2.5 text-[10px] font-semibold tracking-[0.16em] text-[#D1A35D]/85 uppercase">
+                  {group.groupLabel}
+                </span>
+                <div className="mt-2 space-y-1">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(item.key);
+                          setMobileNavOpen(false);
+                        }}
+                        className={`group relative flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left transition ${
+                          active
+                            ? "bg-white/[0.11] text-white ring-1 ring-[#D1A35D]/50 shadow-sm"
+                            : "text-slate-300 hover:bg-white/[0.06] hover:text-white"
+                        }`}
+                      >
+                        {active && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-2 bottom-2 left-0 w-1 rounded-r-full bg-[#D1A35D]"
+                          />
+                        )}
+                        <span className="flex min-w-0 items-center gap-3">
+                          <span
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
+                              active
+                                ? `${item.activeIconBox} shadow-xs`
+                                : `${item.iconBox} group-hover:scale-105`
+                            }`}
+                          >
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block truncate text-xs font-semibold">
+                              {item.label}
+                            </span>
+                            <span
+                              className={`block truncate text-[10px] ${
+                                active ? "text-slate-200" : "text-slate-400"
+                              }`}
+                            >
+                              {item.hint}
+                            </span>
+                          </span>
+                        </span>
+
+                        {item.badge !== undefined && (
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              item.badgeTone === "emerald"
+                                ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/30"
+                                : item.badgeTone === "rose"
+                                ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/30"
+                                : active
+                                ? "bg-white/20 text-white"
+                                : "bg-white/10 text-slate-300"
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </nav>
 
-          {/* Quick Links */}
-          <div className="mt-8 border-t border-slate-800 pt-5">
-            <span className="px-2 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+          {/* Shortcuts */}
+          <div className="mt-6 border-t border-white/10 pt-4">
+            <span className="px-2.5 text-[10px] font-semibold tracking-[0.16em] text-slate-400 uppercase">
               Shortcuts
             </span>
             <div className="mt-2 space-y-1 text-xs">
               <Link
-                href="/"
-                className="flex items-center justify-between rounded-xl px-3 py-2 text-slate-300 transition hover:bg-slate-800/80 hover:text-white"
-              >
-                <span className="flex items-center gap-2.5">
-                  <Compass className="h-3.5 w-3.5 text-blue-400" />
-                  Public Storefront
-                </span>
-                <ExternalLink className="h-3 w-3 text-slate-500" />
-              </Link>
-              <Link
                 href="/sync"
-                className="flex items-center justify-between rounded-xl px-3 py-2 text-slate-300 transition hover:bg-slate-800/80 hover:text-white"
+                className="group flex items-center justify-between rounded-xl px-2.5 py-2 text-slate-300 transition hover:bg-white/[0.06] hover:text-white"
               >
-                <span className="flex items-center gap-2.5">
-                  <RefreshCw className="h-3.5 w-3.5 text-blue-400" />
-                  Dedicated Sync Page
+                <span className="flex items-center gap-3">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-300">
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </span>
+                  <span className="font-medium">Dedicated Sync Page</span>
                 </span>
-                <ExternalLink className="h-3 w-3 text-slate-500" />
-              </Link>
-              <Link
-                href="/hold-seats"
-                className="flex items-center justify-between rounded-xl px-3 py-2 text-slate-300 transition hover:bg-slate-800/80 hover:text-white"
-              >
-                <span className="flex items-center gap-2.5">
-                  <CalendarCheck className="h-3.5 w-3.5 text-blue-400" />
-                  24h Hold Form
-                </span>
-                <ExternalLink className="h-3 w-3 text-slate-500" />
+                <ExternalLink className="h-3.5 w-3.5 text-slate-400 transition group-hover:text-white" />
               </Link>
             </div>
           </div>
         </div>
 
         {/* Sidebar Footer: Account & Logout */}
-        <div className="border-t border-slate-800 bg-[#080D1A] p-4">
-          <div className="flex items-center gap-3 rounded-xl bg-slate-900/80 px-3 py-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-600/20 text-xs font-bold text-blue-300">
+        <div className="border-t border-white/10 bg-[#0A1322] p-4">
+          <div className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#D1A35D]/40 bg-[#B4833E]/20 text-xs font-bold text-[#F3D9AD]">
               EJ
             </div>
             <div className="min-w-0">
@@ -514,7 +678,7 @@ export function AdminDashboardClient({
             type="button"
             onClick={handleLogout}
             disabled={loggingOut}
-            className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-rose-500/60 hover:bg-rose-950/40 hover:text-rose-200 disabled:opacity-60"
+            className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-rose-400/50 hover:bg-rose-500/15 hover:text-rose-200 disabled:opacity-60"
           >
             <LogOut className="h-3.5 w-3.5" />
             {loggingOut ? "Signing out..." : "Sign Out"}
@@ -804,9 +968,11 @@ export function AdminDashboardClient({
                   ) : (
                     <div className="mt-4 space-y-2.5">
                       {inquiries.slice(0, 5).map((inq) => (
-                        <div
+                        <button
                           key={inq.id}
-                          className="flex flex-col justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/90 p-3.5 shadow-2xs sm:flex-row sm:items-center"
+                          type="button"
+                          onClick={() => setInspectingInquiryId(inq.id)}
+                          className="flex w-full flex-col justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/90 p-3.5 text-left shadow-2xs transition hover:border-indigo-300 hover:bg-white sm:flex-row sm:items-center"
                         >
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
@@ -824,16 +990,27 @@ export function AdminDashboardClient({
                               >
                                 {inq.status}
                               </span>
+                              {inq.packageDetails?.status === "REMOVED" && (
+                                <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                                  Package Removed
+                                </span>
+                              )}
+                              {inq.packageDetails?.status ===
+                                "HIDDEN_FROM_FRONT" && (
+                                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                  Hidden on Front
+                                </span>
+                              )}
                             </div>
                             <p className="mt-0.5 truncate text-xs text-slate-500">
                               {inq.packageTitle || inq.destinationSlug || "Custom"} ·{" "}
                               {inq.guestsCount} guest(s) · {inq.budgetTier}
                             </p>
                           </div>
-                          <span className="shrink-0 text-[11px] text-slate-400">
-                            {formatAdminDate(inq.createdAt)}
+                          <span className="shrink-0 text-[11px] font-semibold text-indigo-600">
+                            {formatAdminDate(inq.createdAt)} · Details →
                           </span>
-                        </div>
+                        </button>
                       ))}
                     </div>
                   )}
@@ -844,30 +1021,45 @@ export function AdminDashboardClient({
 
           {/* TAB 2: SEAT HOLDS & INQUIRIES */}
           {activeTab === "inquiries" && (
-            <div className="overflow-hidden rounded-3xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-blue-50/50 shadow-sm">
-              <div className="flex flex-col justify-between gap-4 bg-gradient-to-r from-[#0B1120] to-[#162340] p-6 text-white lg:flex-row lg:items-center">
-                <div>
-                  <h2 className="font-editorial text-2xl font-semibold text-white">
-                    Seat Holds &amp; Concierge Inquiries ({inquiries.length})
-                  </h2>
-                  <p className="text-xs text-slate-300">
-                    Update booking status as payments and reservations are
-                    confirmed.
-                  </p>
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+              <div className="border-b border-slate-200 bg-white px-6 py-5">
+                <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h2 className="font-editorial text-xl font-semibold text-[#1E3250] sm:text-2xl">
+                        Seat Holds &amp; Concierge Leads
+                      </h2>
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                        {inquiries.length} Total
+                      </span>
+                      <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                        {seatHoldCount} 24h Holds
+                      </span>
+                      <span className="rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
+                        {newLeadCount} New
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Inspect full guest briefs, UPI deposit references, and
+                      complete related package snapshots even if a package was
+                      hidden or removed from the front.
+                    </p>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="relative">
+                <div className="mt-4 flex flex-col justify-between gap-3 rounded-xl border border-slate-200/80 bg-[#FAF9F6] p-2.5 lg:flex-row lg:items-center">
+                  <div className="relative w-full lg:w-72">
                     <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
                       value={inqSearch}
                       onChange={(e) => setInqSearch(e.target.value)}
-                      placeholder="Search name, email, ref..."
-                      className="w-52 rounded-full border border-slate-700 bg-slate-900/80 py-1.5 pr-3.5 pl-8 text-xs text-white placeholder:text-slate-400 focus:border-blue-400 focus:outline-none"
+                      placeholder="Search name, email, ref, package..."
+                      className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#B4833E] focus:outline-none"
                     />
                   </div>
-                  <div className="flex flex-wrap gap-1 rounded-full bg-slate-900/80 p-1 text-[11px] font-semibold">
+
+                  <div className="flex flex-wrap gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-medium">
                     {[
                       { key: "ALL", label: "All" },
                       { key: "SEAT_HOLD", label: "24h Holds" },
@@ -888,10 +1080,10 @@ export function AdminDashboardClient({
                               | "CONFIRMED"
                           )
                         }
-                        className={`rounded-full px-3 py-1 transition ${
+                        className={`rounded-md px-2.5 py-1 transition ${
                           inqFilter === tab.key
-                            ? "bg-blue-600 text-white shadow-xs"
-                            : "text-slate-300 hover:text-white"
+                            ? "bg-indigo-600 text-white shadow-2xs"
+                            : "text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
                         }`}
                       >
                         {tab.label}
@@ -906,65 +1098,148 @@ export function AdminDashboardClient({
                   No matching inquiries or seat holds found.
                 </div>
               ) : (
-                <div className="space-y-3 p-5">
-                  {filteredInquiries.map((inq) => (
-                    <div
-                      key={inq.id}
-                      className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/90 bg-gradient-to-r from-white via-slate-50/70 to-blue-50/50 p-5 shadow-2xs lg:flex-row lg:items-center"
-                    >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-semibold text-white">
-                            {inq.referenceCode}
-                          </span>
-                          <span className="text-sm font-bold text-slate-900">
-                            {inq.fullName}
-                          </span>
-                          <span className="text-xs text-slate-500">
-                            {inq.email} {inq.phone ? `· ${inq.phone}` : ""}
-                          </span>
-                        </div>
-                        <p className="text-xs font-medium text-blue-700">
-                          {inq.packageTitle ||
-                            inq.destinationSlug ||
-                            "Bespoke Journey"}{" "}
-                          · {inq.guestsCount} Guest(s) ·{" "}
-                          {inq.travelDate || "Flexible dates"} ·{" "}
-                          {inq.budgetTier}
-                        </p>
-                        {inq.notes && (
-                          <p className="text-xs text-slate-600">{inq.notes}</p>
-                        )}
-                      </div>
+                <div className="divide-y divide-slate-100">
+                  {filteredInquiries.map((inq) => {
+                    const isHold = /seat hold/i.test(
+                      `${inq.budgetTier} ${inq.travelStyle ?? ""}`
+                    );
+                    const pkgInfo = inq.packageDetails;
 
-                      <div className="flex shrink-0 items-center gap-3">
-                        <select
-                          value={inq.status}
-                          disabled={updatingInquiryId === inq.id}
-                          onChange={(e) =>
-                            handleInquiryStatusChange(
-                              inq.id,
-                              e.target.value as
-                                | "NEW"
-                                | "CONTACTED"
-                                | "CONFIRMED"
-                                | "ARCHIVED"
-                            )
-                          }
-                          aria-label={`Status for ${inq.referenceCode}`}
-                          className={`rounded-xl border px-3 py-1.5 text-xs font-semibold focus:outline-none ${
-                            STATUS_BADGE_MAP[inq.status] ??
-                            STATUS_BADGE_MAP.NEW
-                          }`}
-                        >
-                          <option value="NEW">NEW</option>
-                          <option value="CONTACTED">CONTACTED</option>
-                          <option value="CONFIRMED">CONFIRMED</option>
-                          <option value="ARCHIVED">ARCHIVED</option>
-                        </select>
+                    return (
+                      <div
+                        key={inq.id}
+                        className="flex flex-col justify-between gap-4 bg-white px-6 py-4 transition hover:bg-slate-50/70 lg:flex-row lg:items-center"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-md bg-[#1E3250] px-2 py-0.5 font-mono text-[11px] font-semibold text-[#F3D9AD]">
+                              {inq.referenceCode}
+                            </span>
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                isHold
+                                  ? "border-amber-200 bg-amber-50 text-amber-800"
+                                  : "border-sky-200 bg-sky-50 text-sky-700"
+                              }`}
+                            >
+                              {isHold ? "24h Seat Hold" : "Lead Inquiry"}
+                            </span>
+                            <span className="text-sm font-bold text-slate-900">
+                              {inq.fullName}
+                            </span>
+                            <span className="text-xs text-slate-500">
+                              {inq.email} {inq.phone ? `· ${inq.phone}` : ""}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              · {formatAdminDate(inq.createdAt)}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                            <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-indigo-800">
+                              <PackageIcon className="h-3 w-3 text-indigo-600" />
+                              {inq.packageTitle ||
+                                inq.destinationSlug ||
+                                "Bespoke Journey"}
+                            </span>
+
+                            {pkgInfo?.status === "LIVE" && (
+                              <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] text-emerald-700">
+                                Live on Front
+                              </span>
+                            )}
+                            {pkgInfo?.status === "HIDDEN_FROM_FRONT" && (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] text-amber-800">
+                                <EyeOff className="h-3 w-3" />
+                                Hidden on Front
+                              </span>
+                            )}
+                            {pkgInfo?.status === "REMOVED" && (
+                              <span className="rounded-md border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] text-rose-700">
+                                Removed (Snapshot Saved)
+                              </span>
+                            )}
+
+                            <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700">
+                              {inq.guestsCount} Guest(s)
+                            </span>
+                            <span className="rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 text-violet-700">
+                              {inq.travelDate || "Flexible dates"}
+                            </span>
+                            <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-sky-700">
+                              {inq.budgetTier}
+                            </span>
+                            {inq.pricingSnapshot && (
+                              <>
+                                <span className="rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-slate-700 tabular-nums">
+                                  Base ₹
+                                  {inq.pricingSnapshot.basePricePerGuest.toLocaleString(
+                                    "en-IN"
+                                  )}
+                                </span>
+                                {inq.pricingSnapshot.commissionAmount > 0 && (
+                                  <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800 tabular-nums">
+                                    Comm +₹
+                                    {inq.pricingSnapshot.commissionAmount.toLocaleString(
+                                      "en-IN"
+                                    )}
+                                  </span>
+                                )}
+                                <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-emerald-700 tabular-nums">
+                                  Sell ₹
+                                  {inq.pricingSnapshot.commissionPricePerGuest.toLocaleString(
+                                    "en-IN"
+                                  )}
+                                </span>
+                              </>
+                            )}
+                          </div>
+
+                          {inq.notes && (
+                            <p className="line-clamp-2 text-xs leading-relaxed text-slate-600">
+                              {inq.notes}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setInspectingInquiryId(inq.id)}
+                            className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-indigo-700"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>View Details</span>
+                          </button>
+
+                          <select
+                            value={inq.status}
+                            disabled={updatingInquiryId === inq.id}
+                            onChange={(e) =>
+                              handleInquiryStatusChange(
+                                inq.id,
+                                e.target.value as
+                                  | "NEW"
+                                  | "CONTACTED"
+                                  | "CONFIRMED"
+                                  | "ARCHIVED"
+                              )
+                            }
+                            aria-label={`Status for ${inq.referenceCode}`}
+                            className={`h-7 rounded-lg border px-2.5 text-[11px] font-semibold focus:outline-none ${
+                              STATUS_BADGE_MAP[inq.status] ??
+                              STATUS_BADGE_MAP.NEW
+                            }`}
+                          >
+                            <option value="NEW">NEW</option>
+                            <option value="CONTACTED">CONTACTED</option>
+                            <option value="CONFIRMED">CONFIRMED</option>
+                            <option value="ARCHIVED">ARCHIVED</option>
+                          </select>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -972,159 +1247,330 @@ export function AdminDashboardClient({
 
           {/* TAB 3: PACKAGES & PLANS */}
           {activeTab === "packages" && (
-            <div className="overflow-hidden rounded-3xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-indigo-50/40 shadow-sm">
-              <div className="flex flex-col justify-between gap-4 bg-gradient-to-r from-[#0B1120] to-[#162340] p-6 text-white lg:flex-row lg:items-center">
-                <div>
-                  <h2 className="font-editorial text-2xl font-semibold text-white">
-                    Package Catalog &amp; Plan Inventory ({packages.length})
-                  </h2>
-                  <p className="text-xs text-slate-300">
-                    Trigger targeted detail/plan sync or open any departure page
-                    directly.
-                  </p>
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+              {/* Realistic Clean Operational Header */}
+              <div className="border-b border-slate-200 bg-white px-6 py-5">
+                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h2 className="font-editorial text-xl font-semibold text-[#1E3250] sm:text-2xl">
+                        Package Catalog &amp; Plan Inventory
+                      </h2>
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                        {packages.length} Total
+                      </span>
+                      <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                        {packages.filter((p) => p.isVisibleOnFront).length} Live
+                      </span>
+                      {packages.some((p) => !p.isVisibleOnFront) && (
+                        <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          {packages.filter((p) => !p.isVisibleOnFront).length}{" "}
+                          Hidden
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      Control storefront visibility, edit itinerary, inclusions
+                      &amp; policies, or sync live departure fares. Packages
+                      with ≤2 seats left hide automatically unless overridden.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleTriggerSync()}
+                    disabled={syncingTarget !== null}
+                    className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:from-indigo-700 hover:to-blue-700 disabled:opacity-50 sm:self-auto"
+                  >
+                    {syncingTarget === "__ALL__" ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    {syncingTarget === "__ALL__" ? "Syncing All..." : "Sync Catalog"}
+                  </button>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <div className="relative">
+                {/* Search & Segmented Filters Toolbar */}
+                <div className="mt-4 flex flex-col justify-between gap-3 rounded-xl border border-slate-200/80 bg-[#FAF9F6] p-2.5 lg:flex-row lg:items-center">
+                  <div className="relative w-full lg:w-72">
                     <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
                       value={pkgSearch}
                       onChange={(e) => setPkgSearch(e.target.value)}
-                      placeholder="Search package..."
-                      className="w-52 rounded-full border border-slate-700 bg-slate-900/80 py-1.5 pr-3.5 pl-8 text-xs text-white placeholder:text-slate-400 focus:border-blue-400 focus:outline-none"
+                      placeholder="Search by package name, city, or slug..."
+                      className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pr-3 pl-8 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[#B4833E] focus:outline-none"
                     />
                   </div>
-                  <div className="flex gap-1 rounded-full bg-slate-900/80 p-1 text-[11px] font-semibold">
-                    {[
-                      { key: "ALL", label: "All" },
-                      { key: "MULTI", label: "Multi-Plan" },
-                      { key: "SINGLE", label: "Single-Plan" },
-                    ].map((t) => (
-                      <button
-                        key={t.key}
-                        type="button"
-                        onClick={() =>
-                          setPkgFilter(t.key as "ALL" | "MULTI" | "SINGLE")
-                        }
-                        className={`rounded-full px-3 py-1 transition ${
-                          pkgFilter === t.key
-                            ? "bg-blue-600 text-white shadow-xs"
-                            : "text-slate-300 hover:text-white"
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-medium">
+                      {[
+                        { key: "ALL", label: "All Plans" },
+                        { key: "MULTI", label: "Multi-Plan" },
+                        { key: "SINGLE", label: "Single-Plan" },
+                      ].map((t) => (
+                        <button
+                          key={t.key}
+                          type="button"
+                          onClick={() =>
+                            setPkgFilter(t.key as "ALL" | "MULTI" | "SINGLE")
+                          }
+                          className={`rounded-md px-2.5 py-1 transition ${
+                            pkgFilter === t.key
+                              ? "bg-indigo-600 text-white shadow-2xs"
+                              : "text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-medium">
+                      {[
+                        { key: "ALL", label: "All Status" },
+                        {
+                          key: "SHOWN",
+                          label: `Live (${
+                            packages.filter((p) => p.isVisibleOnFront).length
+                          })`,
+                        },
+                        {
+                          key: "HIDDEN",
+                          label: `Hidden (${
+                            packages.filter((p) => !p.isVisibleOnFront).length
+                          })`,
+                        },
+                      ].map((t) => (
+                        <button
+                          key={t.key}
+                          type="button"
+                          onClick={() =>
+                            setFrontFilter(t.key as "ALL" | "SHOWN" | "HIDDEN")
+                          }
+                          className={`rounded-md px-2.5 py-1 transition ${
+                            frontFilter === t.key
+                              ? t.key === "HIDDEN"
+                                ? "bg-rose-500 text-white shadow-2xs"
+                                : t.key === "SHOWN"
+                                ? "bg-emerald-600 text-white shadow-2xs"
+                                : "bg-teal-600 text-white shadow-2xs"
+                              : "text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="space-y-3 p-5">
-                {filteredPackages.map((pkg) => {
-                  const rowSyncing = syncingTarget === pkg.slug;
-                  const href =
-                    pkg.plansCount > 1
-                      ? `/journeys/${pkg.slug}?plan=${
-                          pkg.planLabels[0]?.toLowerCase().includes("combo")
-                            ? "combo"
-                            : "saver"
-                        }`
-                      : `/journeys/${pkg.slug}`;
+              <div className="divide-y divide-slate-100">
+                {filteredPackages.length === 0 ? (
+                  <div className="p-10 text-center text-xs text-slate-500">
+                    No packages match the selected search or filters.
+                  </div>
+                ) : (
+                  filteredPackages.map((pkg) => {
+                    const rowSyncing = syncingTarget === pkg.slug;
+                    const rowToggling = togglingFrontId === pkg.id;
+                    const href =
+                      pkg.plansCount > 1
+                        ? `/journeys/${pkg.slug}?plan=${
+                            pkg.planLabels[0]?.toLowerCase().includes("combo")
+                              ? "combo"
+                              : "saver"
+                          }`
+                        : `/journeys/${pkg.slug}`;
 
-                  return (
-                    <div
-                      key={pkg.id}
-                      className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200/90 bg-gradient-to-r from-white via-slate-50/70 to-blue-50/50 p-4 shadow-2xs transition hover:border-blue-300 lg:flex-row lg:items-center"
-                    >
-                      <div className="flex min-w-0 items-center gap-4">
-                        <div className="relative h-14 w-20 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
-                          <Image
-                            src={pkg.heroImage}
-                            alt={pkg.title}
-                            fill
-                            className="object-cover"
-                            sizes="80px"
-                          />
+                    return (
+                      <div
+                        key={pkg.id}
+                        className={`flex flex-col justify-between gap-3 px-6 py-3.5 transition lg:flex-row lg:items-center ${
+                          pkg.isVisibleOnFront
+                            ? "bg-white hover:bg-slate-50/70"
+                            : "bg-amber-50/30 hover:bg-amber-50/50"
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-3.5">
+                          <div className="relative h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
+                            <Image
+                              src={pkg.heroImage}
+                              alt={pkg.title}
+                              fill
+                              className={`object-cover ${
+                                pkg.isVisibleOnFront ? "" : "opacity-60 grayscale"
+                              }`}
+                              sizes="64px"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Link
+                                href={href}
+                                target="_blank"
+                                className="text-sm font-semibold text-slate-900 hover:text-[#1E3250] hover:underline"
+                              >
+                                {pkg.title}
+                              </Link>
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                                Base ₹{pkg.pricePerGuest.toLocaleString("en-IN")}
+                              </span>
+                              {commissionRule.enabled && (() => {
+                                const bd = calculateCommissionBreakdown(
+                                  pkg.pricePerGuest,
+                                  commissionRule
+                                );
+                                return (
+                                  <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                    Sell ₹{bd.finalPrice.toLocaleString("en-IN")} ·{" "}
+                                    {bd.appliedLabel}
+                                  </span>
+                                );
+                              })()}
+                              <span
+                                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                                  pkg.isVisibleOnFront
+                                    ? pkg.frontVisibilityReason ===
+                                      "shown_override"
+                                      ? "bg-blue-50 text-blue-700"
+                                      : "bg-emerald-50 text-emerald-700"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {pkg.frontVisibilityReason === "hidden_low_seats"
+                                  ? `Auto-Hidden (≤2 seats: ${pkg.seatsLeft})`
+                                  : pkg.frontVisibilityReason === "hidden_manual"
+                                  ? "Hidden"
+                                  : pkg.frontVisibilityReason === "shown_override"
+                                  ? `Shown Override (${pkg.seatsLeft} seats)`
+                                  : "Live"}
+                              </span>
+                            </div>
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10.5px] font-semibold">
+                              <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-indigo-700">
+                                <Layers className="h-3 w-3 text-indigo-600" />
+                                {pkg.plansCount > 1
+                                  ? `${pkg.plansCount} Plans`
+                                  : "Single Plan"}
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800">
+                                <FileText className="h-3 w-3 text-amber-600" />
+                                {pkg.itineraryDaysCount} Days
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-sky-700">
+                                <Plane className="h-3 w-3 text-sky-600" />
+                                {pkg.flightsCount} Flights
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 text-violet-700">
+                                <MapPin className="h-3 w-3 text-violet-600" />
+                                {pkg.pickupCitiesCount} Cities
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2 py-0.5 text-teal-700">
+                                <Building2 className="h-3 w-3 text-teal-600" />
+                                {pkg.hotelsCount} Hotels
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 ${
+                                  pkg.seatsLeft <= 2
+                                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                                    : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                }`}
+                              >
+                                <CalendarCheck
+                                  className={`h-3 w-3 ${
+                                    pkg.seatsLeft <= 2
+                                      ? "text-rose-600"
+                                      : "text-emerald-600"
+                                  }`}
+                                />
+                                {pkg.openDatesCount}/{pkg.datesCount} Dates (
+                                {pkg.seatsLeft} seats)
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Link
-                              href={href}
-                              className="text-sm font-semibold text-slate-900 hover:text-blue-700"
+
+                        {/* Compact Colorful User-Friendly Actions */}
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleFrontShow(pkg)}
+                            disabled={rowToggling}
+                            className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold text-white shadow-2xs transition disabled:opacity-50 ${
+                              pkg.isVisibleOnFront
+                                ? "bg-emerald-600 hover:bg-emerald-700"
+                                : "bg-rose-500 hover:bg-rose-600"
+                            }`}
+                            title={
+                              pkg.isVisibleOnFront
+                                ? "Showing on storefront — click to hide"
+                                : "Hidden on storefront — click to show"
+                            }
+                          >
+                            {rowToggling ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : pkg.isVisibleOnFront ? (
+                              <Eye className="h-3 w-3" />
+                            ) : (
+                              <EyeOff className="h-3 w-3" />
+                            )}
+                            <span>{pkg.isVisibleOnFront ? "Show: ON" : "Show: OFF"}</span>
+                          </button>
+
+                          {pkg.showOnFront !== null && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleFrontShow(pkg, null)}
+                              disabled={rowToggling}
+                              className="inline-flex h-7 items-center rounded-lg border border-violet-300 bg-violet-100 px-2 text-[11px] font-semibold text-violet-800 transition hover:bg-violet-200 disabled:opacity-50"
+                              title="Reset to Auto rule (hide when ≤2 seats left)"
                             >
-                              {pkg.title}
-                            </Link>
-                            <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-700">
-                              Base ₹{pkg.pricePerGuest.toLocaleString("en-IN")}
-                            </span>
-                            {commissionRule.enabled && (() => {
-                              const bd = calculateCommissionBreakdown(
-                                pkg.pricePerGuest,
-                                commissionRule
-                              );
-                              return (
-                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 border border-emerald-200">
-                                  Sell ₹{bd.finalPrice.toLocaleString("en-IN")} (+₹
-                                  {bd.commissionAmount.toLocaleString("en-IN")}{" "}
-                                  {bd.appliedType === "FLAT"
-                                    ? "Flat"
-                                    : `${commissionRule.percentRate}%`}
-                                  )
-                                </span>
-                              );
-                            })()}
-                          </div>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                            <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 font-semibold">
-                              <Layers className="h-3 w-3 text-blue-600" />
-                              {pkg.plansCount > 1
-                                ? `${pkg.plansCount} Plans`
-                                : "Single Plan"}
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5">
-                              <Plane className="h-3 w-3 text-blue-600" />
-                              {pkg.flightsCount} Flights
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5">
-                              <MapPin className="h-3 w-3 text-blue-600" />
-                              {pkg.pickupCitiesCount} Cities
-                            </span>
-                            <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5">
-                              <Building2 className="h-3 w-3 text-blue-600" />
-                              {pkg.hotelsCount} Hotels
-                            </span>
-                            <span>
-                              {pkg.openDatesCount}/{pkg.datesCount} Open Dates
-                            </span>
-                          </div>
+                              Auto
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => setEditingPackageId(pkg.id)}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-indigo-700"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            <span>Edit</span>
+                          </button>
+
+                          <Link
+                            href={href}
+                            target="_blank"
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-semibold text-sky-700 transition hover:border-sky-300 hover:bg-sky-100"
+                            title="Open storefront page"
+                          >
+                            <span>View</span>
+                            <ExternalLink className="h-3 w-3 text-sky-600" />
+                          </Link>
+
+                          <button
+                            type="button"
+                            onClick={() => handleTriggerSync(pkg.slug)}
+                            disabled={syncingTarget !== null}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-800 transition hover:border-amber-300 hover:bg-amber-100 disabled:opacity-50"
+                            title="Sync latest details from source"
+                          >
+                            {rowSyncing ? (
+                              <Loader2 className="h-3 w-3 animate-spin text-amber-700" />
+                            ) : (
+                              <RefreshCw className="h-3 w-3 text-amber-600" />
+                            )}
+                            <span>{rowSyncing ? "Syncing" : "Sync"}</span>
+                          </button>
                         </div>
                       </div>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        <Link
-                          href={href}
-                          className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700"
-                        >
-                          View Page
-                        </Link>
-                        <button
-                          type="button"
-                          onClick={() => handleTriggerSync(pkg.slug)}
-                          disabled={syncingTarget !== null}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-[#0B1120] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:opacity-50"
-                        >
-                          {rowSyncing ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <RefreshCw className="h-3.5 w-3.5" />
-                          )}
-                          {rowSyncing ? "Syncing..." : "Sync Details"}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                )}
               </div>
             </div>
           )}
@@ -1234,15 +1680,24 @@ export function AdminDashboardClient({
                   </div>
                 )}
 
-                {/* Rule Mode Selector + Numeric Inputs */}
+                {/* Rule Mode Selector + Dynamic Conditions / Numeric Inputs */}
                 <div className="space-y-6 p-6">
                   <div>
                     <span className="block text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
                       1. Select Commission Strategy
                     </span>
-                    <div className="mt-3 grid gap-3 md:grid-cols-3">
+                    <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
                       {(
                         [
+                          {
+                            mode: "CONDITIONS" as CommissionMode,
+                            title: "Multi-Range Rules (Dynamic)",
+                            desc: `${(
+                              commissionRule.conditions ??
+                              DEFAULT_COMMISSION_CONDITIONS
+                            ).length} dynamic price brackets with Flat (₹) or Percent (%) per slab.`,
+                            badge: "Recommended",
+                          },
                           {
                             mode: "TIERED" as CommissionMode,
                             title: "Smart Tiered (% + Flat)",
@@ -1251,7 +1706,7 @@ export function AdminDashboardClient({
                             )} → add Flat ₹${commissionRule.flatAmount.toLocaleString(
                               "en-IN"
                             )}; otherwise add ${commissionRule.percentRate}%.`,
-                            badge: "Recommended",
+                            badge: "1 Threshold",
                           },
                           {
                             mode: "PERCENT" as CommissionMode,
@@ -1282,8 +1737,8 @@ export function AdminDashboardClient({
                             }
                             className={`flex flex-col items-start justify-between rounded-2xl border p-4 text-left transition ${
                               selected
-                                ? "border-blue-600 bg-gradient-to-br from-blue-50/90 via-white to-indigo-50/50 ring-1 ring-blue-600 shadow-xs"
-                                : "border-slate-200 bg-slate-50/60 hover:border-blue-300 hover:bg-white"
+                                ? "border-indigo-600 bg-gradient-to-br from-indigo-50/90 via-white to-blue-50/50 ring-1 ring-indigo-600 shadow-xs"
+                                : "border-slate-200 bg-slate-50/60 hover:border-indigo-300 hover:bg-white"
                             }`}
                           >
                             <div className="flex w-full items-center justify-between gap-2">
@@ -1293,7 +1748,7 @@ export function AdminDashboardClient({
                               <span
                                 className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                                   selected
-                                    ? "bg-blue-600 text-white"
+                                    ? "bg-indigo-600 text-white"
                                     : "bg-slate-200 text-slate-600"
                                 }`}
                               >
@@ -1309,107 +1764,413 @@ export function AdminDashboardClient({
                     </div>
                   </div>
 
-                  {/* Numeric Settings */}
-                  <div className="grid gap-4 rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-50 via-white to-blue-50/40 p-5 md:grid-cols-3">
-                    <div>
-                      <label
-                        htmlFor="comm-threshold"
-                        className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800"
-                      >
-                        <IndianRupee className="h-3.5 w-3.5 text-blue-600" />
-                        Threshold Price (₹)
-                      </label>
-                      <input
-                        id="comm-threshold"
-                        type="number"
-                        min={0}
-                        step={5000}
-                        disabled={commissionRule.mode !== "TIERED"}
-                        value={commissionRule.thresholdAmount}
-                        onChange={(e) =>
-                          setCommissionRule((prev) => ({
-                            ...prev,
-                            thresholdAmount: Math.max(
-                              0,
-                              Number(e.target.value) || 0
-                            ),
-                          }))
-                        }
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
-                      />
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        Default ₹1,00,000 (1 Lac). Prices strictly over this use
-                        Flat ₹.
-                      </p>
-                    </div>
+                  {/* Multi-Range Conditions Builder OR Legacy Single-Tier Inputs */}
+                  {commissionRule.mode === "CONDITIONS" ? (
+                    <div className="space-y-4 rounded-2xl border border-indigo-200/80 bg-gradient-to-br from-indigo-50/40 via-white to-blue-50/40 p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <h3 className="font-editorial text-lg font-semibold text-[#1E3250]">
+                            2. Price Range Conditions (
+                            {(
+                              commissionRule.conditions ??
+                              DEFAULT_COMMISSION_CONDITIONS
+                            ).length}{" "}
+                            Slabs)
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            For each base price bracket, choose Flat (₹) or
+                            Percentage (%) markup. The first matching condition
+                            applies across homepage cards, plan tiers, and
+                            checkout.
+                          </p>
+                        </div>
 
-                    <div>
-                      <label
-                        htmlFor="comm-percent"
-                        className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800"
-                      >
-                        <Percent className="h-3.5 w-3.5 text-emerald-600" />
-                        Percentage Rate (%)
-                      </label>
-                      <input
-                        id="comm-percent"
-                        type="number"
-                        min={0}
-                        max={100}
-                        step={0.5}
-                        disabled={commissionRule.mode === "FLAT"}
-                        value={commissionRule.percentRate}
-                        onChange={(e) =>
-                          setCommissionRule((prev) => ({
-                            ...prev,
-                            percentRate: Math.min(
-                              100,
-                              Math.max(0, Number(e.target.value) || 0)
-                            ),
-                          }))
-                        }
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
-                      />
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        Applied on packages up to ₹
-                        {commissionRule.thresholdAmount.toLocaleString("en-IN")}
-                        .
-                      </p>
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCommissionRule((prev) => {
+                              const current =
+                                prev.conditions ?? DEFAULT_COMMISSION_CONDITIONS;
+                              const last = current[current.length - 1];
+                              const nextMin = last
+                                ? (last.maxPrice ?? last.minPrice + 20000) + 1
+                                : 1;
+                              const nextCond: CommissionCondition = {
+                                id: `cond-${Date.now()}`,
+                                minPrice: nextMin,
+                                maxPrice: nextMin + 19999,
+                                type: "FLAT",
+                                value: 15000,
+                              };
+                              return {
+                                ...prev,
+                                conditions: [...current, nextCond],
+                              };
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:from-indigo-700 hover:to-blue-700"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          Add Condition
+                        </button>
+                      </div>
 
-                    <div>
-                      <label
-                        htmlFor="comm-flat"
-                        className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800"
-                      >
-                        <IndianRupee className="h-3.5 w-3.5 text-amber-600" />
-                        Flat Markup (₹)
-                      </label>
-                      <input
-                        id="comm-flat"
-                        type="number"
-                        min={0}
-                        step={500}
-                        disabled={commissionRule.mode === "PERCENT"}
-                        value={commissionRule.flatAmount}
-                        onChange={(e) =>
-                          setCommissionRule((prev) => ({
-                            ...prev,
-                            flatAmount: Math.max(
-                              0,
-                              Number(e.target.value) || 0
-                            ),
-                          }))
-                        }
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
-                      />
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        Added on packages over ₹
-                        {commissionRule.thresholdAmount.toLocaleString("en-IN")}
-                        .
-                      </p>
+                      <div className="space-y-2.5">
+                        {(
+                          commissionRule.conditions ??
+                          DEFAULT_COMMISSION_CONDITIONS
+                        ).map((cond, idx) => {
+                          const sampleBase =
+                            cond.maxPrice !== null
+                              ? Math.round((cond.minPrice + cond.maxPrice) / 2)
+                              : Math.max(cond.minPrice, 50000);
+                          const sampleComm =
+                            cond.type === "FLAT"
+                              ? Math.round(cond.value)
+                              : Math.round((sampleBase * cond.value) / 100);
+
+                          return (
+                            <div
+                              key={cond.id}
+                              className="grid items-end gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs md:grid-cols-12"
+                            >
+                              <div className="md:col-span-2">
+                                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                                  Min Price (₹)
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={500}
+                                  value={cond.minPrice}
+                                  onChange={(e) =>
+                                    setCommissionRule((prev) => ({
+                                      ...prev,
+                                      conditions: (
+                                        prev.conditions ??
+                                        DEFAULT_COMMISSION_CONDITIONS
+                                      ).map((item, i) =>
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              minPrice: Math.max(
+                                                0,
+                                                Number(e.target.value) || 0
+                                              ),
+                                            }
+                                          : item
+                                      ),
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-[#FAF9F6] px-2.5 py-2 text-xs font-semibold text-slate-900 tabular-nums focus:border-indigo-500 focus:bg-white focus:outline-none"
+                                />
+                              </div>
+
+                              <div className="md:col-span-3">
+                                <div className="mb-1 flex items-center justify-between gap-1">
+                                  <label className="text-[11px] font-semibold text-slate-600">
+                                    Max Price (₹)
+                                  </label>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCommissionRule((prev) => ({
+                                        ...prev,
+                                        conditions: (
+                                          prev.conditions ??
+                                          DEFAULT_COMMISSION_CONDITIONS
+                                        ).map((item, i) =>
+                                          i === idx
+                                            ? {
+                                                ...item,
+                                                maxPrice:
+                                                  item.maxPrice === null
+                                                    ? item.minPrice + 20000
+                                                    : null,
+                                              }
+                                            : item
+                                        ),
+                                      }))
+                                    }
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold transition ${
+                                      cond.maxPrice === null
+                                        ? "bg-violet-600 text-white"
+                                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                    }`}
+                                  >
+                                    {cond.maxPrice === null
+                                      ? "No Limit (+)"
+                                      : "Set Limit"}
+                                  </button>
+                                </div>
+                                {cond.maxPrice === null ? (
+                                  <div className="flex h-[34px] items-center rounded-lg border border-dashed border-violet-300 bg-violet-50 px-3 text-xs font-semibold text-violet-700">
+                                    &amp; Above (Unlimited)
+                                  </div>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={cond.minPrice}
+                                    step={500}
+                                    value={cond.maxPrice}
+                                    onChange={(e) =>
+                                      setCommissionRule((prev) => ({
+                                        ...prev,
+                                        conditions: (
+                                          prev.conditions ??
+                                          DEFAULT_COMMISSION_CONDITIONS
+                                        ).map((item, i) =>
+                                          i === idx
+                                            ? {
+                                                ...item,
+                                                maxPrice: Math.max(
+                                                  item.minPrice,
+                                                  Number(e.target.value) ||
+                                                    item.minPrice
+                                                ),
+                                              }
+                                            : item
+                                        ),
+                                      }))
+                                    }
+                                    className="w-full rounded-lg border border-slate-200 bg-[#FAF9F6] px-2.5 py-2 text-xs font-semibold text-slate-900 tabular-nums focus:border-indigo-500 focus:bg-white focus:outline-none"
+                                  />
+                                )}
+                              </div>
+
+                              <div className="md:col-span-3">
+                                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                                  Commission Type
+                                </label>
+                                <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCommissionRule((prev) => ({
+                                        ...prev,
+                                        conditions: (
+                                          prev.conditions ??
+                                          DEFAULT_COMMISSION_CONDITIONS
+                                        ).map((item, i) =>
+                                          i === idx
+                                            ? { ...item, type: "FLAT" }
+                                            : item
+                                        ),
+                                      }))
+                                    }
+                                    className={`rounded-md py-1.5 transition ${
+                                      cond.type === "FLAT"
+                                        ? "bg-amber-500 text-white shadow-2xs"
+                                        : "text-slate-600 hover:text-slate-900"
+                                    }`}
+                                  >
+                                    Flat (₹)
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCommissionRule((prev) => ({
+                                        ...prev,
+                                        conditions: (
+                                          prev.conditions ??
+                                          DEFAULT_COMMISSION_CONDITIONS
+                                        ).map((item, i) =>
+                                          i === idx
+                                            ? { ...item, type: "PERCENT" }
+                                            : item
+                                        ),
+                                      }))
+                                    }
+                                    className={`rounded-md py-1.5 transition ${
+                                      cond.type === "PERCENT"
+                                        ? "bg-emerald-600 text-white shadow-2xs"
+                                        : "text-slate-600 hover:text-slate-900"
+                                    }`}
+                                  >
+                                    Percent (%)
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="md:col-span-2">
+                                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                                  {cond.type === "FLAT"
+                                    ? "Add Amount (₹)"
+                                    : "Add Rate (%)"}
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={cond.type === "PERCENT" ? 500 : 10000000}
+                                  step={cond.type === "FLAT" ? 500 : 0.5}
+                                  value={cond.value}
+                                  onChange={(e) =>
+                                    setCommissionRule((prev) => ({
+                                      ...prev,
+                                      conditions: (
+                                        prev.conditions ??
+                                        DEFAULT_COMMISSION_CONDITIONS
+                                      ).map((item, i) =>
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              value: Math.max(
+                                                0,
+                                                Number(e.target.value) || 0
+                                              ),
+                                            }
+                                          : item
+                                      ),
+                                    }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-200 bg-[#FAF9F6] px-2.5 py-2 text-xs font-semibold text-slate-900 tabular-nums focus:border-indigo-500 focus:bg-white focus:outline-none"
+                                />
+                              </div>
+
+                              <div className="flex items-center justify-between gap-2 md:col-span-2 md:justify-end">
+                                <span
+                                  className={`rounded-md px-2 py-1 text-[10px] font-bold ${
+                                    cond.type === "FLAT"
+                                      ? "bg-amber-50 text-amber-800"
+                                      : "bg-emerald-50 text-emerald-700"
+                                  }`}
+                                  title={`Example: ₹${sampleBase.toLocaleString("en-IN")} + ₹${sampleComm.toLocaleString("en-IN")}`}
+                                >
+                                  e.g. +₹{sampleComm.toLocaleString("en-IN")}
+                                </span>
+                                {(
+                                  commissionRule.conditions ??
+                                  DEFAULT_COMMISSION_CONDITIONS
+                                ).length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCommissionRule((prev) => ({
+                                        ...prev,
+                                        conditions: (
+                                          prev.conditions ??
+                                          DEFAULT_COMMISSION_CONDITIONS
+                                        ).filter((_, i) => i !== idx),
+                                      }))
+                                    }
+                                    aria-label="Remove condition"
+                                    className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-600 transition hover:bg-rose-100"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="grid gap-4 rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-50 via-white to-blue-50/40 p-5 md:grid-cols-3">
+                      <div>
+                        <label
+                          htmlFor="comm-threshold"
+                          className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                        >
+                          <IndianRupee className="h-3.5 w-3.5 text-blue-600" />
+                          Threshold Price (₹)
+                        </label>
+                        <input
+                          id="comm-threshold"
+                          type="number"
+                          min={0}
+                          step={5000}
+                          disabled={commissionRule.mode !== "TIERED"}
+                          value={commissionRule.thresholdAmount}
+                          onChange={(e) =>
+                            setCommissionRule((prev) => ({
+                              ...prev,
+                              thresholdAmount: Math.max(
+                                0,
+                                Number(e.target.value) || 0
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                        />
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Default ₹1,00,000 (1 Lac). Prices strictly over this
+                          use Flat ₹.
+                        </p>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="comm-percent"
+                          className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                        >
+                          <Percent className="h-3.5 w-3.5 text-emerald-600" />
+                          Percentage Rate (%)
+                        </label>
+                        <input
+                          id="comm-percent"
+                          type="number"
+                          min={0}
+                          max={100}
+                          step={0.5}
+                          disabled={commissionRule.mode === "FLAT"}
+                          value={commissionRule.percentRate}
+                          onChange={(e) =>
+                            setCommissionRule((prev) => ({
+                              ...prev,
+                              percentRate: Math.min(
+                                100,
+                                Math.max(0, Number(e.target.value) || 0)
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                        />
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Applied on packages up to ₹
+                          {commissionRule.thresholdAmount.toLocaleString(
+                            "en-IN"
+                          )}
+                          .
+                        </p>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="comm-flat"
+                          className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                        >
+                          <IndianRupee className="h-3.5 w-3.5 text-amber-600" />
+                          Flat Markup (₹)
+                        </label>
+                        <input
+                          id="comm-flat"
+                          type="number"
+                          min={0}
+                          step={500}
+                          disabled={commissionRule.mode === "PERCENT"}
+                          value={commissionRule.flatAmount}
+                          onChange={(e) =>
+                            setCommissionRule((prev) => ({
+                              ...prev,
+                              flatAmount: Math.max(
+                                0,
+                                Number(e.target.value) || 0
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 tabular-nums focus:border-blue-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+                        />
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Added on packages over ₹
+                          {commissionRule.thresholdAmount.toLocaleString(
+                            "en-IN"
+                          )}
+                          .
+                        </p>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Quick Presets */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
@@ -1423,47 +2184,87 @@ export function AdminDashboardClient({
                           setCommissionRule((prev) => ({
                             ...prev,
                             enabled: true,
+                            mode: "CONDITIONS",
+                            conditions: [
+                              {
+                                id: "cond-1",
+                                minPrice: 1,
+                                maxPrice: 20000,
+                                type: "FLAT",
+                                value: 10000,
+                              },
+                              {
+                                id: "cond-2",
+                                minPrice: 20001,
+                                maxPrice: 40000,
+                                type: "FLAT",
+                                value: 15000,
+                              },
+                              {
+                                id: "cond-3",
+                                minPrice: 40001,
+                                maxPrice: null,
+                                type: "PERCENT",
+                                value: 15,
+                              },
+                            ],
+                          }))
+                        }
+                        className="rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1 font-semibold text-indigo-700 hover:bg-indigo-100"
+                      >
+                        1–20k: ₹10k · 20k–40k: ₹15k · 40k+: 15%
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCommissionRule((prev) => ({
+                            ...prev,
+                            enabled: true,
+                            mode: "CONDITIONS",
+                            conditions: [
+                              {
+                                id: "cond-1",
+                                minPrice: 1,
+                                maxPrice: 20000,
+                                type: "PERCENT",
+                                value: 20,
+                              },
+                              {
+                                id: "cond-2",
+                                minPrice: 20001,
+                                maxPrice: 40000,
+                                type: "PERCENT",
+                                value: 25,
+                              },
+                              {
+                                id: "cond-3",
+                                minPrice: 40001,
+                                maxPrice: null,
+                                type: "FLAT",
+                                value: 10000,
+                              },
+                            ],
+                          }))
+                        }
+                        className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1 font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        1–20k: 20% · 20k–40k: 25% · 40k+: ₹10k
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCommissionRule((prev) => ({
+                            ...prev,
+                            enabled: true,
                             mode: "TIERED",
                             thresholdAmount: 100000,
                             percentRate: 5,
                             flatAmount: 5000,
                           }))
                         }
-                        className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+                        className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1 font-semibold text-amber-800 hover:bg-amber-100"
                       >
                         1L Tier · 5% / ₹5,000
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCommissionRule((prev) => ({
-                            ...prev,
-                            enabled: true,
-                            mode: "TIERED",
-                            thresholdAmount: 100000,
-                            percentRate: 8,
-                            flatAmount: 7500,
-                          }))
-                        }
-                        className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50"
-                      >
-                        1L Tier · 8% / ₹7,500
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCommissionRule((prev) => ({
-                            ...prev,
-                            enabled: true,
-                            mode: "TIERED",
-                            thresholdAmount: 100000,
-                            percentRate: 10,
-                            flatAmount: 10000,
-                          }))
-                        }
-                        className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50"
-                      >
-                        1L Tier · 10% / ₹10,000
                       </button>
                     </div>
 
@@ -1553,18 +2354,15 @@ export function AdminDashboardClient({
                             <td className="px-4 py-3.5">
                               {bd.appliedType === "NONE" ? (
                                 <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-500">
-                                  Paused (0)
+                                  {bd.appliedLabel}
                                 </span>
                               ) : bd.appliedType === "FLAT" ? (
                                 <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold text-amber-800">
-                                  Flat +₹
-                                  {commissionRule.flatAmount.toLocaleString(
-                                    "en-IN"
-                                  )}
+                                  {bd.appliedLabel}
                                 </span>
                               ) : (
                                 <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold text-emerald-700">
-                                  {commissionRule.percentRate}% Markup
+                                  {bd.appliedLabel}
                                 </span>
                               )}
                             </td>
@@ -1778,6 +2576,29 @@ export function AdminDashboardClient({
           )}
         </div>
       </div>
+
+      {editingPackageId && (
+        <AdminPackageEditorModal
+          packageId={editingPackageId}
+          onClose={() => setEditingPackageId(null)}
+          onSaved={handlePackageEdited}
+        />
+      )}
+
+      {(() => {
+        const inspectingInquiry = inspectingInquiryId
+          ? inquiries.find((item) => item.id === inspectingInquiryId) ?? null
+          : null;
+        if (!inspectingInquiry) return null;
+        return (
+          <AdminInquiryDetailModal
+            inquiry={inspectingInquiry}
+            updatingStatus={updatingInquiryId === inspectingInquiry.id}
+            onStatusChange={handleInquiryStatusChange}
+            onClose={() => setInspectingInquiryId(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

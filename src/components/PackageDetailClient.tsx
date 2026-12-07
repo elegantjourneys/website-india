@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import type { PackageDTO, ReviewDTO } from "@/lib/queries";
 import { resolveStartingOffer } from "@/lib/commission";
+import { getSeatAvailabilityVisual } from "@/lib/seat-availability";
 import type {
   ConnectingCabDetail,
   PackageDetailData,
@@ -231,15 +232,42 @@ function formatFlightLegDate(
   });
 }
 
-function dedupeFlightSegments(
+function selectFlightDirection(
   segments: PackageDetailData["flightSegments"] | undefined,
-  direction: "onward" | "return"
+  direction: "onward" | "return",
+  selectedDate?: string
 ) {
-  const raw = (segments ?? []).filter((f) => f.direction === direction);
-  const complete = raw.filter(
+  const sorted = [...(segments ?? [])]
+    .filter((f) => f.direction === direction)
+    .sort(
+      (a, b) =>
+        (a.legOffsetDays ?? 0) - (b.legOffsetDays ?? 0) ||
+        (a.legOrder ?? 1) - (b.legOrder ?? 1)
+    );
+  const dateSpecific = sorted.filter(
+    (f) => Array.isArray(f.appliesOnDates) && f.appliesOnDates.length > 0
+  );
+  const defaults = sorted.filter(
+    (f) => !Array.isArray(f.appliesOnDates) || f.appliesOnDates.length === 0
+  );
+
+  let chosen = defaults;
+  if (selectedDate) {
+    const matched = dateSpecific.filter((f) =>
+      f.appliesOnDates?.includes(selectedDate)
+    );
+    if (matched.length > 0) {
+      chosen = matched;
+    }
+  }
+  if (chosen.length === 0) {
+    chosen = defaults.length > 0 ? defaults : sorted;
+  }
+
+  const complete = chosen.filter(
     (f) => Boolean(f.depTime?.trim()) && Boolean(f.arrTime?.trim())
   );
-  const pool = complete.length > 0 ? complete : raw;
+  const pool = complete.length > 0 ? complete : chosen;
   const seen = new Set<string>();
   const unique: typeof pool = [];
   for (const seg of pool) {
@@ -249,7 +277,7 @@ function dedupeFlightSegments(
       unique.push(seg);
     }
   }
-  return unique.sort((a, b) => (a.legOrder ?? 1) - (b.legOrder ?? 1));
+  return unique;
 }
 
 export function PackageDetailClient({
@@ -511,8 +539,16 @@ export function PackageDetailClient({
     payingGuests * addonsPerPerson +
     totalCabCost;
 
-  const onwardFlights = dedupeFlightSegments(detail.flightSegments, "onward");
-  const returnFlights = dedupeFlightSegments(detail.flightSegments, "return");
+  const onwardFlights = selectFlightDirection(
+    detail.flightSegments,
+    "onward",
+    activeDateObj?.date
+  );
+  const returnFlights = selectFlightDirection(
+    detail.flightSegments,
+    "return",
+    activeDateObj?.date
+  );
 
   const activeHotels =
     activePlan?.hotels && activePlan.hotels.length > 0
@@ -656,11 +692,11 @@ export function PackageDetailClient({
               heroSeatsLeft,
               activeDateObj?.totalSeats ?? pkg.seatsTotal ?? 20
             );
-            const seatFillPct = Math.min(
-              100,
-              Math.max(12, Math.round((heroSeatsLeft / Math.max(1, heroSeatsTotal)) * 100))
+            const heroSeatStatus = getSeatAvailabilityVisual(
+              heroSeatsLeft,
+              heroSeatsTotal,
+              { soldOutLabel: "Waitlist / Sold out" }
             );
-            const isLowSeats = heroSeatsLeft > 0 && heroSeatsLeft <= 10;
             const heroDurationText =
               detail.heroDurationLine ||
               `${Math.max(1, pkg.durationDays - 1)} Nights / ${pkg.durationDays} Days`;
@@ -798,35 +834,17 @@ export function PackageDetailClient({
 
                       <div className="sm:min-w-[190px]">
                         <div className="flex items-center justify-between gap-2 text-xs font-semibold">
-                          <span
-                            className={
-                              heroSeatsLeft === 0
-                                ? "text-slate-500"
-                                : isLowSeats
-                                ? "text-rose-600"
-                                : "text-emerald-700"
-                            }
-                          >
-                            {heroSeatsLeft === 0
-                              ? "Waitlist / Sold out"
-                              : isLowSeats
-                              ? `Only ${heroSeatsLeft} seats left`
-                              : `${heroSeatsLeft} seats available`}
+                          <span className={heroSeatStatus.textClass}>
+                            {heroSeatStatus.label}
                           </span>
                           <span className="text-[11px] font-medium text-slate-400">
-                            /{heroSeatsTotal}
+                            /{heroSeatStatus.seatsTotal}
                           </span>
                         </div>
                         <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
                           <div
-                            className={`h-full rounded-full transition-all duration-500 ${
-                              heroSeatsLeft === 0
-                                ? "bg-slate-300"
-                                : isLowSeats
-                                ? "bg-gradient-to-r from-orange-500 to-rose-500"
-                                : "bg-gradient-to-r from-emerald-500 to-teal-600"
-                            }`}
-                            style={{ width: `${heroSeatsLeft === 0 ? 0 : seatFillPct}%` }}
+                            className={`h-full rounded-full transition-all duration-500 ${heroSeatStatus.barClass}`}
+                            style={{ width: `${heroSeatStatus.barWidthPercent}%` }}
                           />
                         </div>
                       </div>
@@ -1601,9 +1619,13 @@ export function PackageDetailClient({
 
                           <div>
                             {returnFlights.map((leg, idx) => {
+                              const returnOffset =
+                                (leg.legOffsetDays ?? 0) > 0
+                                  ? leg.legOffsetDays!
+                                  : nightsCount;
                               const legDate = formatFlightLegDate(
                                 activeDateObj?.date,
-                                nightsCount + (leg.legOffsetDays ?? 0)
+                                returnOffset
                               );
                               return (
                                 <div
@@ -1938,33 +1960,90 @@ export function PackageDetailClient({
             </section>
 
             {/* Payment & Cancellation Policy */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-              <h2 className="font-editorial text-2xl font-semibold text-slate-900">
-                Payment &amp; Cancellation Policy
-              </h2>
-              <div className="mt-4 grid gap-6 sm:grid-cols-2 text-sm text-slate-600">
-                <div>
-                  <h3 className="text-xs font-bold tracking-wider text-slate-900 uppercase">
-                    Payment Policy
-                  </h3>
-                  <ul className="mt-2.5 space-y-1.5">
-                    <li>• 30% at the time of booking</li>
-                    <li>• Remaining balance at D-25 before departure</li>
-                    <li>• Monthly EMI options available</li>
-                  </ul>
-                </div>
-                <div>
-                  <h3 className="text-xs font-bold tracking-wider text-slate-900 uppercase">
-                    Cancellation Policy
-                  </h3>
-                  <ul className="mt-2.5 space-y-1.5">
-                    <li>• 15% chargeable if cancelled 46+ days before travel</li>
-                    <li>• 30% chargeable between 25–45 days before travel</li>
-                    <li>• 100% chargeable within 25 days of travel</li>
-                  </ul>
-                </div>
-              </div>
-            </section>
+            {(() => {
+              const policy = detail.paymentCancellation;
+              const paymentTerms =
+                policy?.paymentTerms && policy.paymentTerms.length > 0
+                  ? policy.paymentTerms
+                  : [
+                      "30% at the time of booking",
+                      "Remaining at D-25",
+                    ];
+              const cancellationPolicy =
+                policy?.cancellationPolicy &&
+                policy.cancellationPolicy.length > 0
+                  ? policy.cancellationPolicy
+                  : [
+                      "15% chargeable - If cancelled 46+ days from travel",
+                      "30% chargeable - If cancelled between 25-45 days from travel",
+                      "100% chargeable - If cancelled within 25 days from travel",
+                    ];
+              const refundPolicy = policy?.refundPolicy ?? [];
+              const termsConditions = detail.termsConditions ?? [];
+
+              return (
+                <>
+                  {termsConditions.length > 0 && (
+                    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                      <h2 className="font-editorial text-2xl font-semibold text-slate-900">
+                        Terms &amp; Conditions
+                      </h2>
+                      <ul className="mt-4 space-y-1.5 text-sm text-slate-600">
+                        {termsConditions.map((line) => (
+                          <li key={line}>• {line}</li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+
+                  <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                    <h2 className="font-editorial text-2xl font-semibold text-slate-900">
+                      Payment &amp; Cancellation Policy
+                    </h2>
+                    <div
+                      className={`mt-4 grid gap-6 text-sm text-slate-600 ${
+                        refundPolicy.length > 0
+                          ? "sm:grid-cols-3"
+                          : "sm:grid-cols-2"
+                      }`}
+                    >
+                      <div>
+                        <h3 className="text-xs font-bold tracking-wider text-slate-900 uppercase">
+                          Payment Policy
+                        </h3>
+                        <ul className="mt-2.5 space-y-1.5">
+                          {paymentTerms.map((item) => (
+                            <li key={item}>• {item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      <div>
+                        <h3 className="text-xs font-bold tracking-wider text-slate-900 uppercase">
+                          Cancellation Policy
+                        </h3>
+                        <ul className="mt-2.5 space-y-1.5">
+                          {cancellationPolicy.map((item) => (
+                            <li key={item}>• {item}</li>
+                          ))}
+                        </ul>
+                      </div>
+                      {refundPolicy.length > 0 && (
+                        <div>
+                          <h3 className="text-xs font-bold tracking-wider text-slate-900 uppercase">
+                            Refund Policy
+                          </h3>
+                          <ul className="mt-2.5 space-y-1.5">
+                            {refundPolicy.map((item) => (
+                              <li key={item}>• {item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  </section>
+                </>
+              );
+            })()}
 
             {/* Destination Expert */}
             <section
@@ -1987,11 +2066,11 @@ export function PackageDetailClient({
                     +91 9811539696
                   </a>
                   <a
-                    href="mailto:info@elegantjourneys.in"
+                    href="mailto:sales@elegantjourneys.in"
                     className="inline-flex items-center gap-1 transition hover:text-[#1E3250]"
                   >
                     <Mail className="h-3.5 w-3.5 text-[#8F6327]" />
-                    info@elegantjourneys.in
+                    sales@elegantjourneys.in
                   </a>
                 </div>
               </div>
@@ -2296,7 +2375,10 @@ export function PackageDetailClient({
                       const isSoldOut =
                         d.status === "closed" || d.seatsLeft <= 0;
                       const isPicked = d.date === activeDateObj?.date;
-                      const isLowSeats = !isSoldOut && d.seatsLeft <= 10;
+                      const dateSeatStatus = getSeatAvailabilityVisual(
+                        d.seatsLeft,
+                        Math.max(d.seatsLeft, d.totalSeats ?? 10)
+                      );
                       const delta =
                         (activePlan &&
                           (activePlan.priceDeltaByDate[d.date]?.adult_2 ??
@@ -2325,30 +2407,36 @@ export function PackageDetailClient({
                             isSoldOut
                               ? "cursor-not-allowed border-slate-100 bg-slate-50 text-slate-400 line-through"
                               : isPicked
-                              ? "border-[#1E3250] bg-[#FAF7F2] text-[#1E3250] ring-1 ring-[#1E3250]"
-                              : "border-slate-200 bg-white text-slate-800 hover:border-[#B4833E]"
+                              ? "border-emerald-600 bg-emerald-50 text-emerald-950 ring-1 ring-emerald-600"
+                              : "border-slate-200 bg-white text-slate-800 hover:border-emerald-300"
                           }`}
                         >
                           <div>
-                            <span className="flex items-center gap-1.5 font-semibold">
-                              <Calendar className="h-3.5 w-3.5 text-[#8F6327]" />
+                            <span
+                              className={`flex items-center gap-1.5 font-semibold ${
+                                isPicked ? "text-emerald-950" : ""
+                              }`}
+                            >
+                              <Calendar
+                                className={`h-3.5 w-3.5 ${
+                                  isPicked ? "text-emerald-700" : "text-[#8F6327]"
+                                }`}
+                              />
                               {formatDateLabel(d.date)}
                             </span>
                             <span
                               className={`mt-0.5 block text-[11px] font-medium ${
-                                isSoldOut
-                                  ? "text-slate-400"
-                                  : isLowSeats
-                                  ? "text-rose-600"
-                                  : "text-emerald-700"
+                                isSoldOut ? "text-slate-400" : dateSeatStatus.textClass
                               }`}
                             >
-                              {isSoldOut
-                                ? "Sold out"
-                                : `${d.seatsLeft} seats left`}
+                              {isSoldOut ? "Sold out" : dateSeatStatus.label}
                             </span>
                           </div>
-                          <span className="font-bold text-[#1E3250] tabular-nums">
+                          <span
+                            className={`font-bold tabular-nums ${
+                              isPicked ? "text-emerald-900" : "text-[#1E3250]"
+                            }`}
+                          >
                             {isSoldOut ? "Sold Out" : formatInr(shownPrice)}
                           </span>
                         </button>

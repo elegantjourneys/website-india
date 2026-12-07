@@ -338,7 +338,7 @@ export function Footer({ menus }: { menus: NavDestinationMenu[] }) {
               </div>
 
               <a
-                href="mailto:info@elegantjourneys.in"
+                href="mailto:sales@elegantjourneys.in"
                 className="group mb-3.5 flex items-center gap-3 rounded-md border border-[#E6E0D5] bg-[#FAF8F4] px-3 py-2.5 transition hover:-translate-y-0.5 hover:border-[#F39820] hover:bg-white hover:shadow-xs"
               >
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#F39820]/15 text-[#B86B00]">
@@ -346,7 +346,7 @@ export function Footer({ menus }: { menus: NavDestinationMenu[] }) {
                 </div>
                 <div className="min-w-0">
                   <span className="block truncate text-[13px] font-semibold text-[#171411] transition group-hover:text-[#B86B00]">
-                    info@elegantjourneys.in
+                    sales@elegantjourneys.in
                   </span>
                   <span className="block text-[11px] text-[#6A6358]">
                     Dedicated assistance · Swift response

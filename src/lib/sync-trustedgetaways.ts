@@ -12,6 +12,7 @@ import type {
   HotelDetail,
   ItineraryDayDetail,
   PackageDetailData,
+  PaymentCancellationDetail,
   PickupOptionDetail,
   PlanDetail,
   PriceComparisonDetail,
@@ -95,21 +96,32 @@ function dedupeSyncFlightSegments(
 ): FlightSegmentDetail[] {
   const result: FlightSegmentDetail[] = [];
   for (const dir of ["onward", "return"] as const) {
-    const raw = segments.filter((s) => s.direction === dir);
+    const raw = segments
+      .filter((s) => s.direction === dir)
+      .sort(
+        (a, b) =>
+          (a.legOffsetDays ?? 0) - (b.legOffsetDays ?? 0) ||
+          (a.legOrder ?? 1) - (b.legOrder ?? 1)
+      );
     const complete = raw.filter(
       (s) => Boolean(s.depTime?.trim()) && Boolean(s.arrTime?.trim())
     );
     const pool = complete.length > 0 ? complete : raw;
     const seen = new Set<string>();
     for (const seg of pool) {
-      const key = `${seg.legOrder ?? 1}|${seg.fromLabel}|${seg.toLabel}|${seg.flightNo}`;
+      const datesKey = (seg.appliesOnDates ?? []).slice().sort().join(",");
+      const key = `${datesKey}|${seg.legOrder ?? 1}|${seg.fromLabel}|${seg.toLabel}|${seg.flightNo}`;
       if (!seen.has(key)) {
         seen.add(key);
         result.push(seg);
       }
     }
   }
-  return result.sort((a, b) => (a.legOrder ?? 1) - (b.legOrder ?? 1));
+  return result.sort(
+    (a, b) =>
+      (a.legOffsetDays ?? 0) - (b.legOffsetDays ?? 0) ||
+      (a.legOrder ?? 1) - (b.legOrder ?? 1)
+  );
 }
 
 function stableJsonEqual(a: unknown, b: unknown): boolean {
@@ -255,6 +267,19 @@ function detectPackageChanges(
       detailChanged = true;
       changedFields.push("Inclusions & Sightseeing");
     }
+    if (
+      !stableJsonEqual(
+        prevDetail.paymentCancellation ?? null,
+        nextDetail.paymentCancellation ?? null
+      ) ||
+      !stableJsonEqual(
+        prevDetail.termsConditions ?? [],
+        nextDetail.termsConditions ?? []
+      )
+    ) {
+      detailChanged = true;
+      changedFields.push("Payment & Cancellation Policy");
+    }
   } else if (
     !stableJsonEqual(existing.highlights, nextPayload.highlights) ||
     !stableJsonEqual(existing.inclusions, nextPayload.inclusions)
@@ -291,6 +316,31 @@ function slugify(input: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
+}
+
+function parsePolicyLines(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) =>
+        normalizeLabel(
+          String(item ?? "")
+            .replace(/^[\s•\-*]+/, "")
+            .trim()
+        )
+      )
+      .filter(Boolean);
+  }
+  if (typeof value !== "string") return [];
+  return value
+    .split(/\r?\n/)
+    .map((line) =>
+      normalizeLabel(
+        line
+          .replace(/^[\s•\-*]+/, "")
+          .trim()
+      )
+    )
+    .filter(Boolean);
 }
 
 function normalizeLabel(text: string): string {
@@ -1408,6 +1458,10 @@ async function buildPackageDetailData(params: {
       arrTz: String(f.arr_tz ?? ""),
       note: f.note ? String(f.note) : null,
       legOffsetDays: Number(f.leg_offset_days ?? 0),
+      appliesOnDates:
+        Array.isArray(f.applies_on_dates) && f.applies_on_dates.length > 0
+          ? f.applies_on_dates.map(String)
+          : null,
       airlineCode,
       airlineLogo,
     });
@@ -1594,6 +1648,38 @@ async function buildPackageDetailData(params: {
       }))
     : [];
 
+  const rawPaymentCancellation =
+    remotePkg.payment_cancellation &&
+    typeof remotePkg.payment_cancellation === "object"
+      ? (remotePkg.payment_cancellation as Record<string, unknown>)
+      : null;
+
+  const paymentTerms = parsePolicyLines(
+    rawPaymentCancellation?.paymentTerms ??
+      rawPaymentCancellation?.payment_policy
+  );
+  const cancellationPolicy = parsePolicyLines(
+    rawPaymentCancellation?.cancellationPolicy ??
+      rawPaymentCancellation?.cancellation_policy
+  );
+  const refundPolicy = parsePolicyLines(
+    rawPaymentCancellation?.refundPolicy ??
+      rawPaymentCancellation?.refund_policy
+  );
+
+  const paymentCancellation: PaymentCancellationDetail | null =
+    paymentTerms.length > 0 ||
+    cancellationPolicy.length > 0 ||
+    refundPolicy.length > 0
+      ? {
+          paymentTerms,
+          cancellationPolicy,
+          ...(refundPolicy.length > 0 ? { refundPolicy } : {}),
+        }
+      : null;
+
+  const termsConditions = parsePolicyLines(remotePkg.terms_conditions);
+
   const detailData: PackageDetailData = {
     fdCode: remotePkg.fd_code ? String(remotePkg.fd_code) : undefined,
     heroTitle: remotePkg.hero_title
@@ -1643,6 +1729,8 @@ async function buildPackageDetailData(params: {
     priceComparison,
     expert,
     itineraryDays,
+    paymentCancellation,
+    ...(termsConditions.length > 0 ? { termsConditions } : {}),
   };
 
   return { detailData, downloadedCount };
@@ -1893,6 +1981,16 @@ export async function syncTrustedGetaways(
         },
       });
 
+      const prevShowOnFront = (
+        (existing?.detailData ?? null) as PackageDetailData | null
+      )?.showOnFront;
+      if (
+        detailData &&
+        (prevShowOnFront === true || prevShowOnFront === false)
+      ) {
+        detailData = { ...detailData, showOnFront: prevShowOnFront };
+      }
+
       const diff = detectPackageChanges(existing, {
         title: parsed.title,
         subtitle: parsed.subtitle,
@@ -1917,7 +2015,10 @@ export async function syncTrustedGetaways(
         if (diff.homeStatus === "updated" || diff.detailStatus === "updated") {
           await prisma.package.update({
             where: { id: existing.id },
-            data: pkgPayload,
+            data: {
+              ...pkgPayload,
+              detailData: (detailData ?? null) as unknown as object,
+            },
           });
           updatedSlugs.push(parsed.slug);
           if (diff.homeStatus === "updated") homeUpdatedCount += 1;
@@ -2177,7 +2278,13 @@ export async function syncSinglePackage(
       imageCache,
     });
     imagesDownloaded += built.downloadedCount;
-    const d = built.detailData;
+    const prevShowOnFront = (
+      (pkg.detailData ?? null) as PackageDetailData | null
+    )?.showOnFront;
+    const d: PackageDetailData =
+      prevShowOnFront === true || prevShowOnFront === false
+        ? { ...built.detailData, showOnFront: prevShowOnFront }
+        : built.detailData;
 
     const simpleItinerary =
       d.itineraryDays.length > 0
