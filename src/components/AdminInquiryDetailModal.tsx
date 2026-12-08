@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import type { AdminInquiryItem } from "@/lib/admin-queries";
+import { formatTravellerSummaryLine } from "@/lib/package-pricing";
 
 const STATUS_BADGE_MAP: Record<string, string> = {
   NEW: "bg-blue-50 text-blue-700 border-blue-200",
@@ -299,6 +300,151 @@ export function AdminInquiryDetailModal({
               )}
             </section>
           </div>
+
+          {/* 1b. Saved Travellers, Optional Add-ons & Quoted Cost Summary */}
+          {inquiry.bookingSummary && (
+            <section className="rounded-2xl border border-[#E5DEC9] bg-white p-5 shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <span className="text-[10.5px] font-bold tracking-[0.16em] text-[#8F6327] uppercase">
+                    Saved Travellers, Add-ons &amp; Quoted Cost
+                  </span>
+                  <h4 className="font-editorial text-lg font-semibold text-[#1E3250]">
+                    {inquiry.bookingSummary.planName} ·{" "}
+                    {formatTravellerSummaryLine(inquiry.bookingSummary)}
+                  </h4>
+                </div>
+                <div className="text-right">
+                  <span className="font-editorial block text-2xl font-bold text-[#1E3250] tabular-nums">
+                    ₹
+                    {inquiry.bookingSummary.totalPackageCost.toLocaleString(
+                      "en-IN"
+                    )}
+                  </span>
+                  <span className="block text-[11px] text-slate-600">
+                    ₹
+                    {(
+                      inquiry.bookingSummary.perAdultPrice +
+                      inquiry.bookingSummary.flightAddOnPerPax
+                    ).toLocaleString("en-IN")}{" "}
+                    per adult ·{" "}
+                    <strong className="font-bold text-slate-800">
+                      {inquiry.bookingSummary.flightsIncluded
+                        ? "Flights included"
+                        : "Flights not included"}
+                    </strong>
+                  </span>
+                  <span className="block text-[10.5px] font-medium text-slate-500">
+                    {inquiry.bookingSummary.taxNote}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-4 grid gap-4 md:grid-cols-2">
+                <div className="rounded-xl border border-[#EAE5DC] bg-[#FAF9F6] p-3.5 text-xs">
+                  <span className="mb-2 block text-[10.5px] font-bold tracking-wider text-slate-600 uppercase">
+                    Travellers
+                  </span>
+                  <div className="space-y-1.5 text-slate-700">
+                    <div className="flex justify-between">
+                      <span>Adults (Min {inquiry.bookingSummary.minPax})</span>
+                      <span className="font-bold text-slate-900">
+                        {inquiry.bookingSummary.adults}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>
+                        Child with bed ({inquiry.bookingSummary.childWbLabel})
+                      </span>
+                      <span className="font-bold text-slate-900">
+                        {inquiry.bookingSummary.childWb}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>
+                        Child no bed ({inquiry.bookingSummary.childWobLabel})
+                      </span>
+                      <span className="font-bold text-slate-900">
+                        {inquiry.bookingSummary.childWob}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Infants (Up to 2 yrs)</span>
+                      <span className="font-bold text-slate-900">
+                        {inquiry.bookingSummary.infants}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#EAE5DC] bg-[#FAF9F6] p-3.5 text-xs">
+                  <span className="mb-2 block text-[10.5px] font-bold tracking-wider text-slate-600 uppercase">
+                    Optional Add-ons (
+                    {inquiry.bookingSummary.availableAddonsCount})
+                  </span>
+                  {inquiry.bookingSummary.selectedAddons.length > 0 ? (
+                    <ul className="space-y-1.5 text-slate-700">
+                      {inquiry.bookingSummary.selectedAddons.map((addon) => (
+                        <li
+                          key={addon.code}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span className="font-medium text-slate-800">
+                            {addon.title}
+                          </span>
+                          <span className="shrink-0 font-semibold text-[#1E3250] tabular-nums">
+                            +₹{addon.pricePerPerson.toLocaleString("en-IN")}/pax
+                            (₹{addon.totalCost.toLocaleString("en-IN")})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-slate-500">
+                      No optional add-ons selected.
+                    </p>
+                  )}
+
+                  {(inquiry.bookingSummary.totalFlightTransferCost > 0 ||
+                    inquiry.bookingSummary.totalCabCost > 0) && (
+                    <div className="mt-2.5 border-t border-[#EAE5DC] pt-2 text-[11px] text-slate-700">
+                      {inquiry.bookingSummary.totalFlightTransferCost > 0 && (
+                        <div className="flex justify-between">
+                          <span>
+                            Connecting Flight (
+                            {inquiry.bookingSummary.departureCity})
+                          </span>
+                          <span className="font-semibold">
+                            ₹
+                            {inquiry.bookingSummary.totalFlightTransferCost.toLocaleString(
+                              "en-IN"
+                            )}
+                          </span>
+                        </div>
+                      )}
+                      {inquiry.bookingSummary.totalCabCost > 0 && (
+                        <div className="flex justify-between">
+                          <span>
+                            Connecting Cab (
+                            {inquiry.bookingSummary.cabVehicle === "xl"
+                              ? "XL"
+                              : "Sedan"}{" "}
+                            × {inquiry.bookingSummary.numCabs})
+                          </span>
+                          <span className="font-semibold">
+                            ₹
+                            {inquiry.bookingSummary.totalCabCost.toLocaleString(
+                              "en-IN"
+                            )}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* 2. Full Submitted Description / Notes */}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">

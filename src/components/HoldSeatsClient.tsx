@@ -15,11 +15,18 @@ import {
   Lock,
   Mail,
   MapPin,
+  Minus,
+  Plus,
   ShieldCheck,
   Sparkles,
   Users,
 } from "lucide-react";
 import { EmailOtpField } from "@/components/EmailOtpField";
+import {
+  calculateBookingQuote,
+  formatTravellerSummaryLine,
+  TAX_APPLICABLE_NOTE,
+} from "@/lib/package-pricing";
 import type { PackageDTO } from "@/lib/queries";
 
 const HOLD_AMOUNT_PER_SEAT = 1000;
@@ -54,6 +61,12 @@ export function HoldSeatsClient({
   initialSeats,
   initialCity,
   initialPlan,
+  initialAdults,
+  initialChildWb,
+  initialChildWob,
+  initialInfants,
+  initialAddons,
+  initialTransfer,
 }: {
   packages: PackageDTO[];
   initialPackageSlug?: string;
@@ -61,6 +74,12 @@ export function HoldSeatsClient({
   initialSeats?: number;
   initialCity?: string;
   initialPlan?: string;
+  initialAdults?: number;
+  initialChildWb?: number;
+  initialChildWob?: number;
+  initialInfants?: number;
+  initialAddons?: string[];
+  initialTransfer?: string;
 }) {
   const matchedPkg =
     packages.find(
@@ -85,9 +104,30 @@ export function HoldSeatsClient({
       : openDates[0]?.date ?? ""
   );
 
+  const initMinPax = Math.max(1, activePkg?.detailData?.minPax ?? 2);
+  const initSolo =
+    initMinPax === 1 ||
+    /solo\s*travel/i.test(
+      `${activePkg?.slug ?? ""} ${activePkg?.title ?? ""} ${activePkg?.groupType ?? ""}`
+    );
+
   const [seats, setSeats] = useState<number>(
     Math.min(4, Math.max(1, initialSeats ?? 1))
   );
+  const [adults, setAdults] = useState<number>(
+    initialAdults != null && initialAdults > 0
+      ? initialAdults
+      : initSolo
+      ? 1
+      : Math.max(initMinPax, Math.min(4, Math.max(1, initialSeats ?? initMinPax)))
+  );
+  const [childWb, setChildWb] = useState<number>(initialChildWb ?? 0);
+  const [childWob, setChildWob] = useState<number>(initialChildWob ?? 0);
+  const [infants, setInfants] = useState<number>(initialInfants ?? 0);
+  const [selectedAddons, setSelectedAddons] = useState<string[]>(
+    initialAddons ?? []
+  );
+
   const [fullName, setFullName] = useState("");
   const [mobile, setMobile] = useState("");
   const [email, setEmail] = useState("");
@@ -100,8 +140,35 @@ export function HoldSeatsClient({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
 
+  const activeMinPax = Math.max(1, activePkg?.detailData?.minPax ?? 2);
+  const isSoloPackage =
+    activeMinPax === 1 ||
+    /solo\s*travel/i.test(
+      `${activePkg?.slug ?? ""} ${activePkg?.title ?? ""} ${activePkg?.groupType ?? ""}`
+    );
+  const paidAddons = (activePkg?.detailData?.addons ?? []).filter(
+    (a) => a.pricePerPerson > 0
+  );
+  const quote = activePkg
+    ? calculateBookingQuote({
+        detail: activePkg.detailData,
+        fallbackPricePerGuest: activePkg.pricePerGuest,
+        fallbackPlanTier: activePkg.planTier,
+        exCities: activePkg.exCities,
+        selectedPlanCode: initialPlan,
+        selectedDate,
+        selectedCityLabel: initialCity,
+        transferParam: initialTransfer,
+        adultsInput: adults,
+        childWbInput: isSoloPackage ? 0 : childWb,
+        childWobInput: isSoloPackage ? 0 : childWob,
+        infantsInput: isSoloPackage ? 0 : infants,
+        selectedAddonCodes: selectedAddons,
+      })
+    : null;
+
   const totalAmount = seats * HOLD_AMOUNT_PER_SEAT;
-  const planDisplay = formatPlanLabel(initialPlan);
+  const planDisplay = quote?.planName || formatPlanLabel(initialPlan);
   const backHref = activePkg
     ? initialPlan
       ? `/journeys/${activePkg.slug}?plan=${encodeURIComponent(initialPlan)}`
@@ -115,6 +182,15 @@ export function HoldSeatsClient({
       (d) => d.status !== "closed" && d.seatsLeft > 0
     );
     setSelectedDate(nextOpen[0]?.date ?? "");
+    setSelectedAddons([]);
+    const nextMin = Math.max(1, nextPkg?.detailData?.minPax ?? 2);
+    setAdults((prev) => Math.max(nextMin, prev));
+  }
+
+  function toggleAddon(code: string) {
+    setSelectedAddons((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
   }
 
   async function handleCopyUpi() {
@@ -175,8 +251,20 @@ export function HoldSeatsClient({
           phone: mobile.trim(),
           packageSlug: activePkg.slug,
           destinationSlug: activePkg.destination.slug,
-          selectedPlan: initialPlan || undefined,
-          selectedCity: initialCity || undefined,
+          selectedPlan: quote?.planCode ?? initialPlan ?? undefined,
+          selectedCity: quote?.departureCity ?? initialCity ?? undefined,
+          transferMode: quote
+            ? quote.transferMode === "cab"
+              ? `cab-${quote.cabVehicle ?? "sedan"}`
+              : quote.transferMode
+            : initialTransfer || undefined,
+          travellers: {
+            adults,
+            childWb: isSoloPackage ? 0 : childWb,
+            childWob: isSoloPackage ? 0 : childWob,
+            infants: isSoloPackage ? 0 : infants,
+          },
+          selectedAddonCodes: selectedAddons,
           travelDate: selectedDate || activePkg.travelWindow || "TBD",
           durationDays: activePkg.durationDays,
           guestsCount: seats,
@@ -185,8 +273,14 @@ export function HoldSeatsClient({
           notes: `24h Seat Hold: ${seats} seat(s) × ₹1,000 = ₹${totalAmount.toLocaleString(
             "en-IN"
           )} | UPI Ref: ${upiRef.trim()}${
-            initialCity ? ` | City: ${initialCity}` : ""
-          }${initialPlan ? ` | Plan: ${initialPlan}` : ""}`,
+            quote?.departureCity || initialCity
+              ? ` | City: ${quote?.departureCity ?? initialCity}`
+              : ""
+          }${quote?.planCode || initialPlan ? ` | Plan: ${quote?.planCode ?? initialPlan}` : ""}${
+            quote
+              ? ` | Travellers: ${formatTravellerSummaryLine(quote)} | Quoted Total: ₹${quote.totalPackageCost.toLocaleString("en-IN")}`
+              : ""
+          }`,
           otpVerifiedToken,
           otpPurpose: "hold-seats",
         }),
@@ -409,6 +503,132 @@ export function HoldSeatsClient({
                         ))}
                       </div>
                     </div>
+
+                    {/* Travellers Breakdown */}
+                    <div className="rounded-xl border border-[#EAE5DC] bg-[#FAF8F4] p-4">
+                      <span className="mb-2.5 block text-[11px] font-bold tracking-wider text-[#8F6327] uppercase">
+                        Travellers Breakdown
+                      </span>
+                      <div className="space-y-2.5">
+                        {[
+                          {
+                            label: "Adults",
+                            sub: `Min ${activeMinPax}`,
+                            val: adults,
+                            min: activeMinPax,
+                            set: setAdults,
+                          },
+                          ...(!isSoloPackage
+                            ? [
+                                {
+                                  label: "Child with bed",
+                                  sub:
+                                    activePkg?.detailData?.childWbLabel ||
+                                    "Up to 9 Years",
+                                  val: childWb,
+                                  min: 0,
+                                  set: setChildWb,
+                                },
+                                {
+                                  label: "Child no bed",
+                                  sub:
+                                    activePkg?.detailData?.childWobLabel ||
+                                    "Up to 9 Years",
+                                  val: childWob,
+                                  min: 0,
+                                  set: setChildWob,
+                                },
+                                {
+                                  label: "Infants",
+                                  sub: "Up to 2 yrs",
+                                  val: infants,
+                                  min: 0,
+                                  set: setInfants,
+                                },
+                              ]
+                            : []),
+                        ].map((row) => (
+                          <div
+                            key={row.label}
+                            className="flex items-center justify-between text-xs"
+                          >
+                            <div>
+                              <span className="font-semibold text-slate-800">
+                                {row.label}
+                              </span>
+                              <span className="ml-1.5 text-[11px] text-slate-500">
+                                ({row.sub})
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  row.set(Math.max(row.min, row.val - 1))
+                                }
+                                aria-label={`Decrease ${row.label}`}
+                                className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                              >
+                                <Minus className="h-3 w-3" />
+                              </button>
+                              <span className="w-5 text-center font-semibold text-slate-900">
+                                {row.val}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => row.set(row.val + 1)}
+                                aria-label={`Increase ${row.label}`}
+                                className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                              >
+                                <Plus className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Optional Add-ons */}
+                    {paidAddons.length > 0 && (
+                      <div className="rounded-xl border border-[#EAE5DC] bg-[#FAF8F4] p-4">
+                        <div className="mb-2 flex items-center justify-between">
+                          <span className="text-[11px] font-bold tracking-wider text-[#8F6327] uppercase">
+                            Optional Add-ons ({paidAddons.length})
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {selectedAddons.length} selected
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {paidAddons.map((addon) => {
+                            const checked = selectedAddons.includes(addon.code);
+                            return (
+                              <label
+                                key={addon.code}
+                                className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition ${
+                                  checked
+                                    ? "border-[#1E3250] bg-white font-semibold text-[#1E3250]"
+                                    : "border-slate-200 bg-white/70 text-slate-700"
+                                }`}
+                              >
+                                <span className="flex items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() => toggleAddon(addon.code)}
+                                    className="accent-[#1E3250]"
+                                  />
+                                  {addon.title}
+                                </span>
+                                <span className="shrink-0 font-semibold text-[#1E3250]">
+                                  +₹{addon.pricePerPerson.toLocaleString("en-IN")}/pax
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -691,6 +911,84 @@ export function HoldSeatsClient({
                         </div>
                       )}
                     </div>
+
+                    {quote && (
+                      <div className="space-y-2.5 rounded-xl border border-[#E7DEC9] bg-[#FAF6EE] p-3.5 text-xs">
+                        <div className="space-y-1 text-[11px] text-slate-600">
+                          <div className="flex justify-between">
+                            <span>Adults (Min {quote.minPax})</span>
+                            <span className="font-semibold text-slate-900">
+                              {quote.adults}
+                            </span>
+                          </div>
+                          {!isSoloPackage && (
+                            <>
+                              <div className="flex justify-between">
+                                <span>
+                                  Child with bed ({quote.childWbLabel})
+                                </span>
+                                <span className="font-semibold text-slate-900">
+                                  {quote.childWb}
+                                </span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span>
+                                  Child no bed ({quote.childWobLabel})
+                                </span>
+                                <span className="font-semibold text-slate-900">
+                                  {quote.childWob}
+                                </span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span>Infants (Up to 2 yrs)</span>
+                                <span className="font-semibold text-slate-900">
+                                  {quote.infants}
+                                </span>
+                              </div>
+                            </>
+                          )}
+                          {quote.selectedAddons.length > 0 && (
+                            <div className="flex justify-between gap-2 border-t border-[#E7DEC9]/70 pt-1">
+                              <span>
+                                Add-ons ({quote.selectedAddons.length})
+                              </span>
+                              <span className="text-right font-semibold text-slate-900">
+                                {quote.selectedAddons
+                                  .map((a) => a.title)
+                                  .join(", ")}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="border-t border-[#E7DEC9] pt-2.5">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-medium text-slate-700">
+                              {quote.planName} ·{" "}
+                              {formatTravellerSummaryLine(quote)}
+                            </span>
+                            <span className="font-editorial text-2xl font-bold text-[#1E3250] tabular-nums">
+                              ₹{quote.totalPackageCost.toLocaleString("en-IN")}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-slate-600">
+                            ₹
+                            {(
+                              quote.perAdultPrice + quote.flightAddOnPerPax
+                            ).toLocaleString("en-IN")}{" "}
+                            per adult ·{" "}
+                            <strong className="font-bold text-slate-800">
+                              {quote.flightsIncluded
+                                ? "Flights included"
+                                : "Flights not included"}
+                            </strong>
+                          </p>
+                          <p className="mt-1 text-[11px] font-medium text-slate-600">
+                            {TAX_APPLICABLE_NOTE}
+                          </p>
+                        </div>
+                      </div>
+                    )}
 
                     <div className="space-y-2 border-t border-slate-100 pt-4 text-xs">
                       <div className="flex items-center justify-between text-slate-600">

@@ -1213,6 +1213,14 @@ export function AdminDashboardClient({
                                 </span>
                               </>
                             )}
+                            {inq.bookingSummary && (
+                              <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-indigo-800 tabular-nums">
+                                Quote ₹
+                                {inq.bookingSummary.totalPackageCost.toLocaleString(
+                                  "en-IN"
+                                )}
+                              </span>
+                            )}
                           </div>
 
                           {inq.notes && (

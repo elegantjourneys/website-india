@@ -6,6 +6,7 @@ import {
   resolvePackageFrontVisibility,
   type FrontVisibilityReason,
 } from "@/lib/seat-availability";
+import type { BookingSelectionSnapshot } from "@/lib/package-pricing";
 import type {
   PackageDetailData,
   PaymentCancellationDetail,
@@ -69,6 +70,7 @@ export interface AdminInquiryItem {
   status: string;
   createdAt: string;
   pricingSnapshot: AdminInquiryPricingSnapshot | null;
+  bookingSummary: BookingSelectionSnapshot | null;
   packageDetails: AdminInquiryPackageDetails | null;
 }
 
@@ -152,6 +154,18 @@ function extractLockedPricingSnapshot(
       typeof s.pricingCapturedAt === "string" ? s.pricingCapturedAt : null,
     isLockedSnapshot: rawCommFinal !== null,
   };
+}
+
+function extractBookingSummary(
+  rawSnapshot: unknown
+): BookingSelectionSnapshot | null {
+  if (!rawSnapshot || typeof rawSnapshot !== "object") return null;
+  const s = rawSnapshot as Record<string, unknown>;
+  const b = s.bookingSummary;
+  if (!b || typeof b !== "object") return null;
+  const rec = b as Record<string, unknown>;
+  if (typeof rec.totalPackageCost !== "number") return null;
+  return b as BookingSelectionSnapshot;
 }
 
 function buildSnapshotPackageDetails(
@@ -409,6 +423,7 @@ export async function getAdminDashboardData() {
       status: i.status,
       createdAt: i.createdAt.toISOString(),
       pricingSnapshot,
+      bookingSummary: extractBookingSummary(rawSnapshot),
       packageDetails,
     };
   });

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
+import { getAdminSession } from "@/lib/admin-auth";
 import {
   syncSinglePackage,
   syncTrustedGetaways,
@@ -27,6 +28,11 @@ function revalidateSyncedPaths(result: SyncResult) {
 }
 
 export async function GET() {
+  const session = await getAdminSession();
+  if (!session) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   try {
     const snapshot = await getSyncDashboardSnapshot();
     return NextResponse.json(snapshot);
@@ -42,12 +48,13 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const session = await getAdminSession();
   const secret = process.env.SYNC_SECRET;
-  if (secret) {
-    const provided = request.headers.get("x-sync-secret");
-    if (provided !== secret) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+  const provided = request.headers.get("x-sync-secret");
+  const hasSecretAuth = Boolean(secret && provided === secret);
+
+  if (!session && !hasSecretAuth) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   let identifier: string | null = null;

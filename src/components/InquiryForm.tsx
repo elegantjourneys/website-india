@@ -6,11 +6,18 @@ import {
   CheckCircle2,
   Compass,
   Loader2,
+  Minus,
+  Plus,
   Search,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import { EmailOtpField } from "@/components/EmailOtpField";
+import {
+  calculateBookingQuote,
+  formatTravellerSummaryLine,
+  TAX_APPLICABLE_NOTE,
+} from "@/lib/package-pricing";
 import type { DestinationDTO, PackageDTO } from "@/lib/queries";
 
 interface InquiryFormProps {
@@ -18,6 +25,15 @@ interface InquiryFormProps {
   packages: PackageDTO[];
   initialPackageSlug?: string;
   initialDestinationSlug?: string;
+  initialPlan?: string;
+  initialCity?: string;
+  initialDate?: string;
+  initialAdults?: number;
+  initialChildWb?: number;
+  initialChildWob?: number;
+  initialInfants?: number;
+  initialAddons?: string[];
+  initialTransfer?: string;
 }
 
 interface LookupResult {
@@ -54,14 +70,31 @@ export function InquiryForm({
   packages,
   initialPackageSlug = "",
   initialDestinationSlug = "",
+  initialPlan,
+  initialCity,
+  initialDate,
+  initialAdults,
+  initialChildWb,
+  initialChildWob,
+  initialInfants,
+  initialAddons = [],
+  initialTransfer,
 }: InquiryFormProps) {
+  const initialPkgObj =
+    packages.find(
+      (p) => p.slug === initialPackageSlug || p.externalId === initialPackageSlug
+    ) ?? null;
+  const initMinPax = Math.max(1, initialPkgObj?.detailData?.minPax ?? 2);
+
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [otpVerifiedToken, setOtpVerifiedToken] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
   const [packageSlug, setPackageSlug] = useState(initialPackageSlug);
   const [destinationSlug, setDestinationSlug] = useState(initialDestinationSlug);
-  const [travelDate, setTravelDate] = useState("");
+  const [selectedPlanCode, setSelectedPlanCode] = useState(initialPlan ?? "");
+  const [selectedCityLabel, setSelectedCityLabel] = useState(initialCity ?? "");
+  const [travelDate, setTravelDate] = useState(initialDate ?? "");
   const travelDateInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -69,11 +102,62 @@ export function InquiryForm({
       travelDateInputRef.current.min = new Date().toISOString().slice(0, 10);
     }
   }, []);
-  const [durationDays, setDurationDays] = useState("9");
-  const [guestsCount, setGuestsCount] = useState("2");
+  const [durationDays, setDurationDays] = useState(
+    initialPkgObj ? String(initialPkgObj.durationDays) : "9"
+  );
+  const [adults, setAdults] = useState<number>(
+    initialAdults != null && initialAdults > 0 ? initialAdults : initMinPax
+  );
+  const [childWb, setChildWb] = useState<number>(initialChildWb ?? 0);
+  const [childWob, setChildWob] = useState<number>(initialChildWob ?? 0);
+  const [infants, setInfants] = useState<number>(initialInfants ?? 0);
+  const [selectedAddons, setSelectedAddons] = useState<string[]>(initialAddons);
+  const [guestsCount, setGuestsCount] = useState(
+    String(
+      (initialAdults != null && initialAdults > 0 ? initialAdults : initMinPax) +
+        (initialChildWb ?? 0) +
+        (initialChildWob ?? 0)
+    )
+  );
   const [budgetTier, setBudgetTier] = useState(BUDGET_TIERS[1]);
   const [travelStyle, setTravelStyle] = useState(TRAVEL_STYLES[0]);
   const [notes, setNotes] = useState("");
+
+  const activePkg =
+    packages.find((p) => p.slug === packageSlug || p.externalId === packageSlug) ??
+    null;
+  const activeMinPax = Math.max(1, activePkg?.detailData?.minPax ?? 2);
+  const isSoloPackage =
+    activeMinPax === 1 ||
+    /solo\s*travel/i.test(
+      `${activePkg?.slug ?? ""} ${activePkg?.title ?? ""} ${activePkg?.groupType ?? ""}`
+    );
+  const paidAddons = (activePkg?.detailData?.addons ?? []).filter(
+    (a) => a.pricePerPerson > 0
+  );
+  const quote = activePkg
+    ? calculateBookingQuote({
+        detail: activePkg.detailData,
+        fallbackPricePerGuest: activePkg.pricePerGuest,
+        fallbackPlanTier: activePkg.planTier,
+        exCities: activePkg.exCities,
+        selectedPlanCode: selectedPlanCode || initialPlan,
+        selectedDate: travelDate || initialDate,
+        selectedCityLabel: selectedCityLabel || initialCity,
+        transferParam: initialTransfer,
+        adultsInput: adults,
+        childWbInput: isSoloPackage ? 0 : childWb,
+        childWobInput: isSoloPackage ? 0 : childWob,
+        infantsInput: isSoloPackage ? 0 : infants,
+        selectedAddonCodes: selectedAddons,
+      })
+    : null;
+
+  function toggleAddon(code: string) {
+    setSelectedAddons((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
+  }
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -103,6 +187,9 @@ export function InquiryForm({
     setSubmitting(true);
 
     try {
+      const computedGuests = activePkg
+        ? adults + (isSoloPackage ? 0 : childWb + childWob)
+        : Number(guestsCount) || 2;
       const res = await fetch("/api/inquiries", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -112,9 +199,25 @@ export function InquiryForm({
           phone: phone || null,
           packageSlug: packageSlug || null,
           destinationSlug: destinationSlug || null,
-          travelDate: travelDate || null,
+          selectedPlan: quote?.planCode ?? (selectedPlanCode || null),
+          selectedCity: quote?.departureCity ?? (selectedCityLabel || null),
+          transferMode: quote
+            ? quote.transferMode === "cab"
+              ? `cab-${quote.cabVehicle ?? "sedan"}`
+              : quote.transferMode
+            : initialTransfer || null,
+          travellers: activePkg
+            ? {
+                adults,
+                childWb: isSoloPackage ? 0 : childWb,
+                childWob: isSoloPackage ? 0 : childWob,
+                infants: isSoloPackage ? 0 : infants,
+              }
+            : undefined,
+          selectedAddonCodes: activePkg ? selectedAddons : [],
+          travelDate: travelDate || quote?.departureDate || null,
           durationDays: durationDays ? Number(durationDays) : null,
-          guestsCount: Number(guestsCount) || 2,
+          guestsCount: Math.max(1, computedGuests),
           budgetTier,
           travelStyle,
           notes: notes || null,
@@ -301,7 +404,22 @@ export function InquiryForm({
                   </label>
                   <select
                     value={packageSlug}
-                    onChange={(e) => setPackageSlug(e.target.value)}
+                    onChange={(e) => {
+                      const nextSlug = e.target.value;
+                      setPackageSlug(nextSlug);
+                      setSelectedAddons([]);
+                      setSelectedPlanCode("");
+                      setSelectedCityLabel("");
+                      const nextPkg = packages.find((p) => p.slug === nextSlug);
+                      if (nextPkg) {
+                        setDurationDays(String(nextPkg.durationDays));
+                        const nextMin = Math.max(
+                          1,
+                          nextPkg.detailData?.minPax ?? 2
+                        );
+                        setAdults((prev) => Math.max(nextMin, prev));
+                      }
+                    }}
                     className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
                   >
                     <option value="">Custom Multi-Region Route</option>
@@ -331,6 +449,184 @@ export function InquiryForm({
                 </div>
               </div>
 
+              {activePkg && quote && (
+                <div className="space-y-4 rounded-2xl border border-[#E5DEC9] bg-[#FAF8F4] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7DEC9] pb-3">
+                    <div>
+                      <span className="text-[10.5px] font-bold tracking-[0.16em] text-[#8F6327] uppercase">
+                        Selected Package Configuration
+                      </span>
+                      <p className="font-editorial text-lg font-semibold text-[#1E3250]">
+                        {activePkg.title}
+                      </p>
+                    </div>
+                    {(activePkg.detailData?.plans ?? []).length > 1 && (
+                      <select
+                        value={quote.planCode ?? ""}
+                        onChange={(e) => setSelectedPlanCode(e.target.value)}
+                        aria-label="Select plan tier"
+                        className="rounded-lg border border-[#E7DEC9] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E3250] focus:border-[#B4833E] focus:outline-none"
+                      >
+                        {(activePkg.detailData?.plans ?? []).map((pl) => (
+                          <option key={pl.code} value={pl.code}>
+                            {pl.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {/* Travellers Breakdown */}
+                  <div className="space-y-2">
+                    <span className="block text-[11px] font-bold tracking-wider text-slate-600 uppercase">
+                      Travellers
+                    </span>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {[
+                        {
+                          label: "Adults",
+                          sub: `Min ${activeMinPax}`,
+                          val: adults,
+                          min: activeMinPax,
+                          set: setAdults,
+                        },
+                        ...(!isSoloPackage
+                          ? [
+                              {
+                                label: "Child with bed",
+                                sub: quote.childWbLabel,
+                                val: childWb,
+                                min: 0,
+                                set: setChildWb,
+                              },
+                              {
+                                label: "Child no bed",
+                                sub: quote.childWobLabel,
+                                val: childWob,
+                                min: 0,
+                                set: setChildWob,
+                              },
+                              {
+                                label: "Infants",
+                                sub: "Up to 2 yrs",
+                                val: infants,
+                                min: 0,
+                                set: setInfants,
+                              },
+                            ]
+                          : []),
+                      ].map((row) => (
+                        <div
+                          key={row.label}
+                          className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs"
+                        >
+                          <div>
+                            <span className="font-semibold text-slate-800">
+                              {row.label}
+                            </span>
+                            <span className="ml-1 text-[11px] text-slate-500">
+                              ({row.sub})
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                row.set(Math.max(row.min, row.val - 1))
+                              }
+                              aria-label={`Decrease ${row.label}`}
+                              className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span className="w-5 text-center font-semibold text-slate-900">
+                              {row.val}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => row.set(row.val + 1)}
+                              aria-label={`Increase ${row.label}`}
+                              className="flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-50"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Optional Add-ons */}
+                  {paidAddons.length > 0 && (
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                        <span className="font-bold tracking-wider text-slate-600 uppercase">
+                          Optional Add-ons ({paidAddons.length})
+                        </span>
+                        <span className="text-slate-500">
+                          {selectedAddons.length} selected
+                        </span>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {paidAddons.map((addon) => {
+                          const checked = selectedAddons.includes(addon.code);
+                          return (
+                            <label
+                              key={addon.code}
+                              className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition ${
+                                checked
+                                  ? "border-[#1E3250] bg-white font-semibold text-[#1E3250]"
+                                  : "border-slate-200 bg-white/70 text-slate-700"
+                              }`}
+                            >
+                              <span className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleAddon(addon.code)}
+                                  className="accent-[#1E3250]"
+                                />
+                                {addon.title}
+                              </span>
+                              <span className="shrink-0 font-semibold text-[#1E3250]">
+                                +₹{addon.pricePerPerson.toLocaleString("en-IN")}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quoted Price Summary */}
+                  <div className="rounded-xl border border-[#E7DEC9] bg-[#FAF6EE] p-4">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-700">
+                        {quote.planName} · {formatTravellerSummaryLine(quote)}
+                      </span>
+                      <span className="font-editorial text-2xl font-bold text-[#1E3250] tabular-nums">
+                        ₹{quote.totalPackageCost.toLocaleString("en-IN")}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-600">
+                      ₹
+                      {(
+                        quote.perAdultPrice + quote.flightAddOnPerPax
+                      ).toLocaleString("en-IN")}{" "}
+                      per adult ·{" "}
+                      <strong className="font-bold text-slate-800">
+                        {quote.flightsIncluded
+                          ? "Flights included"
+                          : "Flights not included"}
+                      </strong>
+                    </p>
+                    <p className="mt-1 text-[11px] font-medium text-slate-600">
+                      {TAX_APPLICABLE_NOTE}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div className="grid gap-5 sm:grid-cols-3">
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold tracking-wider text-slate-700 uppercase">
@@ -340,9 +636,16 @@ export function InquiryForm({
                     type="number"
                     min={1}
                     max={24}
-                    value={guestsCount}
+                    value={
+                      activePkg
+                        ? adults + (isSoloPackage ? 0 : childWb + childWob)
+                        : guestsCount
+                    }
+                    readOnly={Boolean(activePkg)}
                     onChange={(e) => setGuestsCount(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
+                    className={`w-full rounded-xl border border-slate-300 px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none ${
+                      activePkg ? "bg-slate-50" : "bg-white"
+                    }`}
                   />
                 </div>
                 <div>

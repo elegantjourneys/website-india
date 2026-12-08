@@ -1,3 +1,5 @@
+import { redirect } from "next/navigation";
+import { getAdminSession } from "@/lib/admin-auth";
 import {
   getSyncDashboardSnapshot,
   type PackageSyncSummary,
@@ -8,6 +10,11 @@ import { SyncDashboardClient } from "@/components/SyncDashboardClient";
 export const dynamic = "force-dynamic";
 
 export default async function SyncPage() {
+  const session = await getAdminSession();
+  if (!session) {
+    redirect("/admin/login?next=/sync");
+  }
+
   let logs: SyncLogItem[] = [];
   let packages: PackageSyncSummary[] = [];
   let packageCount = 0;

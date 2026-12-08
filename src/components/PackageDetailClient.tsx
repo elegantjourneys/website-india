@@ -28,144 +28,15 @@ import {
 } from "lucide-react";
 import type { PackageDTO, ReviewDTO } from "@/lib/queries";
 import { resolveStartingOffer } from "@/lib/commission";
+import {
+  buildCityDepartureOptions,
+  getCabUnitPrice,
+  resolveFlightAddOn,
+  TAX_APPLICABLE_NOTE,
+  type CityDepartureOption,
+} from "@/lib/package-pricing";
 import { getSeatAvailabilityVisual } from "@/lib/seat-availability";
-import type {
-  ConnectingCabDetail,
-  PackageDetailData,
-  PickupOptionDetail,
-  PlanDetail,
-} from "@/types/package-detail";
-
-interface CityDepartureOption {
-  key: string;
-  cityCode: string;
-  cityLabel: string;
-  isDefault: boolean;
-  badge:
-    | "Included"
-    | "Connecting Cabs"
-    | "Connecting Flights"
-    | "Connecting Flights/Cabs";
-  pickup: PickupOptionDetail | null;
-  cab: ConnectingCabDetail | null;
-}
-
-function normalizeCityName(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/\s*\(default\)/gi, "")
-    .replace(/\s+airport.*$/i, "")
-    .trim();
-}
-
-function buildCityDepartureOptions(
-  pickups: PickupOptionDetail[],
-  cabs: ConnectingCabDetail[],
-  fallbackCity: string
-): CityDepartureOption[] {
-  const defaultPickup = pickups.find((p) => p.isDefault) ?? pickups[0] ?? null;
-  const defaultNorm = defaultPickup
-    ? normalizeCityName(defaultPickup.cityLabel)
-    : normalizeCityName(fallbackCity);
-
-  const defaultOption: CityDepartureOption = {
-    key: defaultPickup?.cityCode || "DEFAULT",
-    cityCode: defaultPickup?.cityCode || "DEL",
-    cityLabel: defaultPickup?.cityLabel || fallbackCity || "Delhi",
-    isDefault: true,
-    badge: "Included",
-    pickup: defaultPickup,
-    cab: null,
-  };
-
-  const merged = new Map<
-    string,
-    { label: string; pickup: PickupOptionDetail | null; cab: ConnectingCabDetail | null }
-  >();
-
-  for (const pu of pickups) {
-    if (pu.isDefault) continue;
-    const norm = normalizeCityName(pu.cityLabel);
-    if (!norm || norm === defaultNorm) continue;
-    const existing = merged.get(norm);
-    merged.set(norm, {
-      label: existing?.label ?? pu.cityLabel,
-      pickup: pu,
-      cab: existing?.cab ?? null,
-    });
-  }
-
-  for (const cab of cabs) {
-    const norm = normalizeCityName(cab.city);
-    if (!norm || norm === defaultNorm) continue;
-    const existing = merged.get(norm);
-    merged.set(norm, {
-      label: existing?.label ?? cab.city,
-      pickup: existing?.pickup ?? null,
-      cab,
-    });
-  }
-
-  const secondary: CityDepartureOption[] = Array.from(merged.entries())
-    .sort((a, b) => a[1].label.localeCompare(b[1].label))
-    .map(([norm, entry]) => {
-      const hasFlight = Boolean(entry.pickup);
-      const hasCab = Boolean(entry.cab);
-      const badge: CityDepartureOption["badge"] =
-        hasFlight && hasCab
-          ? "Connecting Flights/Cabs"
-          : hasFlight
-          ? "Connecting Flights"
-          : "Connecting Cabs";
-
-      return {
-        key: entry.pickup?.cityCode || entry.cab?.cityKey || norm,
-        cityCode:
-          entry.pickup?.cityCode ||
-          entry.cab?.cityKey.toUpperCase().slice(0, 3) ||
-          norm.toUpperCase(),
-        cityLabel: entry.label,
-        isDefault: false,
-        badge,
-        pickup: entry.pickup,
-        cab: entry.cab,
-      };
-    });
-
-  return [defaultOption, ...secondary];
-}
-
-function resolveFlightAddOn(
-  pickup: PickupOptionDetail | null,
-  selectedDate: string | undefined
-): number {
-  if (!pickup) return 0;
-  let price = pickup.addOnPrice ?? 0;
-  const rules = pickup.addOnPriceRules;
-  if (rules && rules.length > 0 && selectedDate) {
-    const sorted = [...rules]
-      .filter((r) => r.from && r.from <= selectedDate)
-      .sort((a, b) => a.from.localeCompare(b.from));
-    if (sorted.length > 0) {
-      price = sorted[sorted.length - 1].price;
-    }
-  }
-  return price;
-}
-
-function getCabUnitPrice(
-  cab: ConnectingCabDetail,
-  vehicle: "sedan" | "xl"
-): number {
-  if (vehicle === "xl") {
-    return cab.bothWaysXlSingle && cab.bothWaysXlSingle > 0
-      ? cab.bothWaysXlSingle
-      : cab.bothWaysXl;
-  }
-  return cab.bothWaysSedanSingle && cab.bothWaysSedanSingle > 0
-    ? cab.bothWaysSedanSingle
-    : cab.bothWaysSedan;
-}
+import type { PackageDetailData, PlanDetail } from "@/types/package-detail";
 
 function toDisplayText(item: unknown): string {
   if (typeof item === "string") return item;
@@ -616,10 +487,17 @@ export function PackageDetailClient({
   if (activePlan) inquireParams.set("plan", activePlan.code);
   if (activeDateObj) inquireParams.set("date", activeDateObj.date);
   inquireParams.set("guests", String(payingGuests));
+  inquireParams.set("adults", String(adults));
+  inquireParams.set("childWb", String(childWb));
+  inquireParams.set("childWob", String(childWob));
+  inquireParams.set("infants", String(infants));
+  if (selectedAddons.length > 0) {
+    inquireParams.set("addons", selectedAddons.join(","));
+  }
   if (effectiveTransferMode === "cab") {
     inquireParams.set("transfer", `cab-${cabVehicle}`);
   } else if (effectiveTransferMode === "flight") {
-    inquireParams.set("transfer", "connecting-flight");
+    inquireParams.set("transfer", "flight");
   }
   const inquireHref = `/inquire?${inquireParams.toString()}`;
 
@@ -630,6 +508,18 @@ export function PackageDetailClient({
   if (activeDateObj) holdSeatsParams.set("date", activeDateObj.date);
   if (selectedCity) holdSeatsParams.set("city", selectedCity.cityLabel);
   if (activePlan) holdSeatsParams.set("plan", activePlan.code);
+  holdSeatsParams.set("adults", String(adults));
+  holdSeatsParams.set("childWb", String(childWb));
+  holdSeatsParams.set("childWob", String(childWob));
+  holdSeatsParams.set("infants", String(infants));
+  if (selectedAddons.length > 0) {
+    holdSeatsParams.set("addons", selectedAddons.join(","));
+  }
+  if (effectiveTransferMode === "cab") {
+    holdSeatsParams.set("transfer", `cab-${cabVehicle}`);
+  } else if (effectiveTransferMode === "flight") {
+    holdSeatsParams.set("transfer", "flight");
+  }
   const holdSeatsHref = `/hold-seats?${holdSeatsParams.toString()}`;
 
   return (
@@ -2638,7 +2528,7 @@ export function PackageDetailClient({
               </div>
 
               <p className="-mt-2.5 px-1 text-[11px] font-medium text-slate-600">
-                2% TCS and 5% GST applicable.
+                {TAX_APPLICABLE_NOTE}
               </p>
 
               <div className="space-y-2.5">

@@ -38,7 +38,11 @@ const PORTAL_CAPABILITIES = [
   },
 ];
 
-export function AdminLoginClient() {
+export function AdminLoginClient({
+  nextPath = "/admin",
+}: {
+  nextPath?: string;
+}) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -62,7 +66,11 @@ export function AdminLoginClient() {
         setErrorMsg(data.error ?? "Unable to sign in.");
         return;
       }
-      router.push("/admin");
+      router.push(
+        nextPath.startsWith("/") && !nextPath.startsWith("//")
+          ? nextPath
+          : "/admin"
+      );
       router.refresh();
     } catch {
       setErrorMsg("Network error while verifying credentials.");

@@ -1,3 +1,8 @@
+import {
+  formatTravellerSummaryLine,
+  type BookingSelectionSnapshot,
+} from "@/lib/package-pricing";
+
 function escapeHtml(value: unknown): string {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -210,7 +215,112 @@ export interface SubmissionEmailDetails {
     finalPricePerGuest: number;
     appliedLabel: string;
   } | null;
+  bookingSummary?: BookingSelectionSnapshot | null;
   adminDashboardUrl?: string;
+}
+
+function renderBookingQuoteHtml(b: BookingSelectionSnapshot): string {
+  const perAdultWithFlight = b.perAdultPrice + b.flightAddOnPerPax;
+  const travellerRows = renderKeyValueRows([
+    { label: `Adults (Min ${b.minPax})`, value: String(b.adults) },
+    { label: `Child with bed (${b.childWbLabel})`, value: String(b.childWb) },
+    { label: `Child no bed (${b.childWobLabel})`, value: String(b.childWob) },
+    { label: "Infants (Up to 2 yrs)", value: String(b.infants) },
+    {
+      label: `Optional Add-ons (${b.availableAddonsCount})`,
+      value:
+        b.selectedAddons.length > 0
+          ? b.selectedAddons
+              .map(
+                (a) =>
+                  `${a.title} (+${formatInr(a.pricePerPerson)}/pax = ${formatInr(
+                    a.totalCost
+                  )})`
+              )
+              .join(", ")
+          : "None selected",
+    },
+    ...(b.totalFlightTransferCost > 0
+      ? [
+          {
+            label: `Connecting Flight (${b.departureCity || ""})`,
+            value: `${formatInr(b.flightAddOnPerPax)} × ${b.payingGuests} = ${formatInr(
+              b.totalFlightTransferCost
+            )}`,
+          },
+        ]
+      : []),
+    ...(b.totalCabCost > 0
+      ? [
+          {
+            label: `Connecting Cab (${b.cabVehicle === "xl" ? "XL" : "Sedan"} × ${
+              b.numCabs
+            })`,
+            value: formatInr(b.totalCabCost),
+          },
+        ]
+      : []),
+  ]);
+
+  return `
+    <div style="margin-top:20px;">
+      <div style="font-size:11px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:#8F6327;margin-bottom:8px;">
+        Travellers, Add-ons &amp; Quoted Package Summary
+      </div>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="border:1px solid #E5DEC9;border-radius:12px;overflow:hidden;border-collapse:separate;">
+        ${travellerRows}
+      </table>
+
+      <div style="margin-top:12px;background-color:#FAF6EE;border:1px solid #E7DEC9;border-radius:12px;padding:16px 18px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+          <tr>
+            <td style="font-size:13px;font-weight:600;color:#334155;">
+              ${escapeHtml(b.planName)} · ${escapeHtml(
+    formatTravellerSummaryLine(b)
+  )}
+            </td>
+            <td align="right" style="font-family:Georgia,'Times New Roman',serif;font-size:24px;font-weight:700;color:#1E3250;">
+              ${escapeHtml(formatInr(b.totalPackageCost))}
+            </td>
+          </tr>
+        </table>
+        <div style="margin-top:6px;font-size:12px;color:#475569;">
+          ${escapeHtml(formatInr(perAdultWithFlight))} per adult · <strong style="color:#1E3250;">${
+    b.flightsIncluded ? "Flights included" : "Flights not included"
+  }</strong>
+        </div>
+        <div style="margin-top:4px;font-size:11.5px;font-weight:600;color:#64748B;">
+          ${escapeHtml(b.taxNote)}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderBookingQuoteText(b: BookingSelectionSnapshot): string[] {
+  const perAdultWithFlight = b.perAdultPrice + b.flightAddOnPerPax;
+  return [
+    ``,
+    `TRAVELLERS & QUOTE BREAKDOWN`,
+    `Adults (Min ${b.minPax}): ${b.adults}`,
+    `Child with bed (${b.childWbLabel}): ${b.childWb}`,
+    `Child no bed (${b.childWobLabel}): ${b.childWob}`,
+    `Infants (Up to 2 yrs): ${b.infants}`,
+    `Optional Add-ons (${b.availableAddonsCount}): ${
+      b.selectedAddons.length > 0
+        ? b.selectedAddons
+            .map((a) => `${a.title} (+${formatInr(a.pricePerPerson)}/pax)`)
+            .join(", ")
+        : "None selected"
+    }`,
+    `${b.planName} · ${formatTravellerSummaryLine(b)}: ${formatInr(
+      b.totalPackageCost
+    )}`,
+    `${formatInr(perAdultWithFlight)} per adult · ${
+      b.flightsIncluded ? "Flights included" : "Flights not included"
+    }`,
+    b.taxNote,
+  ];
 }
 
 export function buildUserConfirmationEmail(
@@ -297,6 +407,8 @@ export function buildUserConfirmationEmail(
       ${rowsHtml}
     </table>
 
+    ${details.bookingSummary ? renderBookingQuoteHtml(details.bookingSummary) : ""}
+
     ${
       details.notes && !details.isSeatHold
         ? `<div style="margin-top:16px;background-color:#FAF9F6;border:1px solid #EAE5DC;border-radius:10px;padding:12px 14px;font-size:12.5px;color:#475569;">
@@ -340,6 +452,9 @@ export function buildUserConfirmationEmail(
     details.pricing
       ? `Indicative Fare / Guest: ${formatInr(details.pricing.finalPricePerGuest)}`
       : null,
+    ...(details.bookingSummary
+      ? renderBookingQuoteText(details.bookingSummary)
+      : []),
     ``,
     `For assistance, write to sales@elegantjourneys.in quoting ${details.referenceCode}.`,
   ]
@@ -442,6 +557,8 @@ export function buildAdminNotificationEmail(
       ${tripRows}
     </table>
 
+    ${details.bookingSummary ? renderBookingQuoteHtml(details.bookingSummary) : ""}
+
     ${pricingBlock}
 
     ${
@@ -508,6 +625,9 @@ export function buildAdminNotificationEmail(
           details.pricing.appliedLabel
         })`
       : null,
+    ...(details.bookingSummary
+      ? renderBookingQuoteText(details.bookingSummary)
+      : []),
     details.notes ? `\nNotes:\n${details.notes}` : null,
   ]
     .filter(Boolean)

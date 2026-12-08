@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import {
+  applyCommissionToDetailData,
   calculateCommissionBreakdown,
   resolveStartingOffer,
 } from "@/lib/commission";
@@ -13,6 +14,10 @@ import {
   type SubmissionEmailDetails,
 } from "@/lib/email-templates";
 import { getMailerConfig, isMailerConfigured, sendMail } from "@/lib/mailer";
+import {
+  calculateBookingQuote,
+  type BookingSelectionSnapshot,
+} from "@/lib/package-pricing";
 import type { PackageDetailData } from "@/types/package-detail";
 
 const inquirySchema = z.object({
@@ -23,6 +28,16 @@ const inquirySchema = z.object({
   destinationSlug: z.string().trim().optional().nullable(),
   selectedPlan: z.string().trim().optional().nullable(),
   selectedCity: z.string().trim().optional().nullable(),
+  transferMode: z.string().trim().optional().nullable(),
+  travellers: z
+    .object({
+      adults: z.coerce.number().int().min(1).max(24).default(2),
+      childWb: z.coerce.number().int().min(0).max(24).default(0),
+      childWob: z.coerce.number().int().min(0).max(24).default(0),
+      infants: z.coerce.number().int().min(0).max(24).default(0),
+    })
+    .optional(),
+  selectedAddonCodes: z.array(z.string().trim()).optional().default([]),
   travelDate: z.string().trim().optional().nullable(),
   durationDays: z.coerce.number().int().min(2).max(45).optional().nullable(),
   guestsCount: z.coerce.number().int().min(1).max(24).default(2),
@@ -133,6 +148,60 @@ function resolveRawBaseOfferForInquiry(
   };
 }
 
+function isInternalHost(host: string): boolean {
+  return /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:\d+)?$/i.test(
+    host.trim()
+  );
+}
+
+function resolvePublicOrigin(request: NextRequest): string {
+  const fwdHost = request.headers
+    .get("x-forwarded-host")
+    ?.split(",")[0]
+    ?.trim();
+  const fwdProto =
+    request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+  if (fwdHost && !isInternalHost(fwdHost)) {
+    return `${fwdProto}://${fwdHost}`;
+  }
+
+  const hostHeader = request.headers.get("host")?.trim();
+  if (hostHeader && !isInternalHost(hostHeader)) {
+    const proto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || "https";
+    return `${proto}://${hostHeader}`;
+  }
+
+  const originHeader = request.headers.get("origin")?.trim();
+  if (originHeader) {
+    try {
+      return new URL(originHeader).origin;
+    } catch {
+      // ignore invalid origin header
+    }
+  }
+
+  const refererHeader = request.headers.get("referer")?.trim();
+  if (refererHeader) {
+    try {
+      return new URL(refererHeader).origin;
+    } catch {
+      // ignore invalid referer header
+    }
+  }
+
+  const envUrl = (
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.SITE_URL ||
+    process.env.APP_URL ||
+    ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  if (envUrl) return envUrl;
+
+  return request.nextUrl?.origin || "";
+}
+
 async function persistPackageSnapshot(inquiryId: string, snapshot: object) {
   try {
     await prisma.$executeRawUnsafe(`
@@ -186,6 +255,7 @@ export async function POST(request: NextRequest) {
     let emailDestName: string | null = data.destinationSlug || null;
     let emailPlanName: string | null = data.selectedPlan || null;
     let emailPricing: SubmissionEmailDetails["pricing"] = null;
+    let emailBookingSummary: BookingSelectionSnapshot | null = null;
 
     if (data.packageSlug) {
       const [pkg, commissionRule] = await Promise.all([
@@ -212,8 +282,8 @@ export async function POST(request: NextRequest) {
           : [];
         const itineraryDays =
           d?.itineraryDays && d.itineraryDays.length > 0
-            ? d.itineraryDays.slice(0, 12)
-            : rawItinerary.slice(0, 12).map((dayItem, idx) => ({
+            ? d.itineraryDays.slice(0, 30)
+            : rawItinerary.slice(0, 30).map((dayItem, idx) => ({
                 day: Number(dayItem.day ?? idx + 1),
                 title: String(dayItem.title ?? `Day ${idx + 1}`),
                 activities: dayItem.description ? [String(dayItem.description)] : [],
@@ -231,6 +301,29 @@ export async function POST(request: NextRequest) {
           rawOffer.basePricePerGuest,
           commissionRule
         );
+        const commissionedDetail = applyCommissionToDetailData(
+          d,
+          pkg.pricePerGuest,
+          commissionRule
+        );
+        const bookingSummary = calculateBookingQuote({
+          detail: commissionedDetail,
+          fallbackPricePerGuest: calculateCommissionBreakdown(
+            pkg.pricePerGuest,
+            commissionRule
+          ).finalPrice,
+          fallbackPlanTier: pkg.planTier,
+          exCities: pkg.exCities,
+          selectedPlanCode: planHint,
+          selectedDate: data.travelDate,
+          selectedCityLabel: data.selectedCity,
+          transferParam: data.transferMode,
+          adultsInput: data.travellers?.adults ?? data.guestsCount,
+          childWbInput: data.travellers?.childWb ?? 0,
+          childWobInput: data.travellers?.childWob ?? 0,
+          infantsInput: data.travellers?.infants ?? 0,
+          selectedAddonCodes: data.selectedAddonCodes ?? [],
+        });
 
         packageSnapshot = {
           slug: pkg.slug,
@@ -254,9 +347,10 @@ export async function POST(request: NextRequest) {
           commissionRuleMode: commissionRule.enabled
             ? commissionRule.mode
             : "PAUSED",
-          selectedPlan: rawOffer.planName,
-          selectedPlanCode: rawOffer.planCode,
-          selectedCity: data.selectedCity || null,
+          selectedPlan: bookingSummary.planName ?? rawOffer.planName,
+          selectedPlanCode: bookingSummary.planCode ?? rawOffer.planCode,
+          selectedCity: bookingSummary.departureCity ?? (data.selectedCity || null),
+          bookingSummary,
           pricingCapturedAt: new Date().toISOString(),
           durationDays: pkg.durationDays,
           seatsLeft: pkg.seatsLeft,
@@ -273,13 +367,14 @@ export async function POST(request: NextRequest) {
 
         emailPkgTitle = pkg.title;
         emailDestName = pkg.destination?.name ?? emailDestName;
-        emailPlanName = rawOffer.planName ?? emailPlanName;
+        emailPlanName = bookingSummary.planName ?? rawOffer.planName ?? emailPlanName;
         emailPricing = {
           basePricePerGuest: commBreakdown.basePrice,
           commissionAmount: commBreakdown.commissionAmount,
           finalPricePerGuest: commBreakdown.finalPrice,
           appliedLabel: commBreakdown.appliedLabel,
         };
+        emailBookingSummary = bookingSummary;
       }
     }
 
@@ -327,8 +422,7 @@ export async function POST(request: NextRequest) {
         "en-IN",
         { timeZone: "Asia/Kolkata" }
       );
-      const origin =
-        request.nextUrl?.origin || process.env.NEXT_PUBLIC_SITE_URL || "";
+      const origin = resolvePublicOrigin(request);
 
       const emailDetails: SubmissionEmailDetails = {
         isSeatHold,
@@ -350,6 +444,7 @@ export async function POST(request: NextRequest) {
         holdAmountInr: isSeatHold ? data.guestsCount * 1000 : null,
         submittedAtIst,
         pricing: emailPricing,
+        bookingSummary: emailBookingSummary,
         adminDashboardUrl: origin ? `${origin}/admin` : undefined,
       };
 
