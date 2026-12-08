@@ -88,6 +88,7 @@ export interface SyncResult {
   detailUpdatedCount?: number;
   createdCount?: number;
   unchangedCount?: number;
+  removedCount?: number;
   message: string;
 }
 
@@ -156,6 +157,8 @@ function preserveAdminOverridesOnSync(
 ): PackageDetailData | null {
   if (!nextDetail || !prevDetail) return nextDetail;
   const merged: PackageDetailData = { ...nextDetail };
+  delete merged.removedFromLive;
+  delete merged.removedFromLiveAt;
   if (prevDetail.showOnFront === true || prevDetail.showOnFront === false) {
     merged.showOnFront = prevDetail.showOnFront;
   }
@@ -171,6 +174,43 @@ function preserveAdminOverridesOnSync(
     }
   }
   return merged;
+}
+
+function buildRemovedFromLiveDetail(
+  prevDetail: PackageDetailData | null,
+  pkg: {
+    title: string;
+    durationDays: number;
+    highlights: string[];
+    inclusions: string[];
+  },
+  removedAtIso: string
+): PackageDetailData {
+  if (prevDetail) {
+    return {
+      ...prevDetail,
+      removedFromLive: true,
+      removedFromLiveAt: prevDetail.removedFromLiveAt ?? removedAtIso,
+    };
+  }
+  return {
+    heroTitle: pkg.title,
+    heroDurationLine: `${Math.max(1, pkg.durationDays - 1)} Nights / ${pkg.durationDays} Days`,
+    plans: [],
+    flightSegments: [],
+    hotels: [],
+    departureDates: [],
+    pickupOptions: [],
+    addons: [],
+    sightseeingList: pkg.highlights ?? [],
+    inclusions: pkg.inclusions ?? [],
+    exclusions: [],
+    priceComparison: null,
+    expert: null,
+    itineraryDays: [],
+    removedFromLive: true,
+    removedFromLiveAt: removedAtIso,
+  };
 }
 
 function detectPackageChanges(
@@ -302,6 +342,10 @@ function detectPackageChanges(
     ) {
       detailChanged = true;
       changedFields.push("Payment & Cancellation Policy");
+    }
+    if (prevDetail.removedFromLive && !nextDetail.removedFromLive) {
+      detailChanged = true;
+      changedFields.push("Restored on Live");
     }
   } else if (
     !stableJsonEqual(existing.highlights, nextPayload.highlights) ||
@@ -1658,7 +1702,7 @@ async function buildPackageDetailData(params: {
       name: String(rawExp.name ?? "Travel Specialist"),
       roleTitle: String(rawExp.role_title ?? "Destination Expert"),
       phone: String(rawExp.phone ?? ""),
-      email: "concierge@elegantjourneys.travel",
+      email: "sales@elegantjourneys.in",
       image: expImg,
     };
   }
@@ -1832,6 +1876,7 @@ export async function syncTrustedGetaways(
     let detailUpdatedCount = 0;
     let createdCount = 0;
     let unchangedCount = 0;
+    let removedCount = 0;
 
     for (let idx = 0; idx < cards.length; idx++) {
       const card = cards[idx];
@@ -2076,17 +2121,52 @@ export async function syncTrustedGetaways(
     }
 
     if (syncedExternalIds.length > 0) {
-      await prisma.package.deleteMany({
+      const missingPackages = await prisma.package.findMany({
         where: {
           OR: [
             { externalId: null },
             { externalId: { notIn: syncedExternalIds } },
           ],
         },
+        select: {
+          id: true,
+          slug: true,
+          title: true,
+          durationDays: true,
+          highlights: true,
+          inclusions: true,
+          detailData: true,
+        },
       });
+
+      const removedAtIso = new Date().toISOString();
+      for (const missingPkg of missingPackages) {
+        const prevDetail = (missingPkg.detailData ?? null) as PackageDetailData | null;
+        if (prevDetail?.removedFromLive === true) {
+          continue;
+        }
+        const nextDetail = buildRemovedFromLiveDetail(
+          prevDetail,
+          missingPkg,
+          removedAtIso
+        );
+
+        await prisma.package.update({
+          where: { id: missingPkg.id },
+          data: {
+            detailData: nextDetail as unknown as object,
+          },
+        });
+        removedCount += 1;
+        updatedSlugs.push(missingPkg.slug);
+      }
     }
 
-    const message = `Checked ${packagesSynced} packages: ${createdCount} new, ${homeUpdatedCount} home updated, ${detailUpdatedCount} detail/plan updated, ${unchangedCount} unchanged (${imagesDownloaded} images downloaded).`;
+    const removedSuffix =
+      removedCount > 0
+        ? `, ${removedCount} removed from live (hidden from front)`
+        : "";
+    const message = `Checked ${packagesSynced} packages: ${createdCount} new, ${homeUpdatedCount} home updated, ${detailUpdatedCount} detail/plan updated, ${unchangedCount} unchanged${removedSuffix} (${imagesDownloaded} images downloaded).`;
     await prisma.syncLog.update({
       where: { id: log.id },
       data: {
@@ -2111,6 +2191,7 @@ export async function syncTrustedGetaways(
       detailUpdatedCount,
       createdCount,
       unchangedCount,
+      removedCount,
       message,
     };
 
@@ -2258,7 +2339,77 @@ export async function syncSinglePackage(
 
     const remotePkg = remoteRows[0];
     if (!remotePkg) {
-      throw new Error(`Remote departure ${pkg.externalId} was not found.`);
+      const prevDetail = (pkg.detailData ?? null) as PackageDetailData | null;
+      const removedDetail = buildRemovedFromLiveDetail(
+        prevDetail,
+        pkg,
+        new Date().toISOString()
+      );
+
+      await prisma.package.update({
+        where: { id: pkg.id },
+        data: {
+          lastSyncedAt: new Date(),
+          detailData: removedDetail as unknown as object,
+        },
+      });
+
+      const removedMessage = `${pkg.title}: Removed from live source — kept in database and hidden from storefront.`;
+      await prisma.syncLog.update({
+        where: { id: log.id },
+        data: {
+          status: "SUCCESS",
+          packagesFound: 0,
+          packagesSynced: 1,
+          imagesDownloaded: 0,
+          message: removedMessage,
+          finishedAt: new Date(),
+        },
+      });
+
+      const removedResult: SyncResult = {
+        logId: log.id,
+        syncScope: "PACKAGE",
+        packageSlug: pkg.slug,
+        packageTitle: pkg.title,
+        status: "SUCCESS",
+        packagesFound: 0,
+        packagesSynced: 1,
+        imagesDownloaded: 0,
+        updatedSlugs: [pkg.slug],
+        homeUpdatedCount: 0,
+        detailUpdatedCount: 1,
+        createdCount: 0,
+        unchangedCount: 0,
+        removedCount: 1,
+        message: removedMessage,
+      };
+
+      onProgress?.({
+        type: "package",
+        stage: "syncing",
+        message: removedMessage,
+        current: 1,
+        total: 1,
+        percent: 100,
+        packageSlug: pkg.slug,
+        packageTitle: pkg.title,
+        homeStatus: "updated",
+        detailStatus: "updated",
+        changedFields: ["Removed from Live (Hidden from Front)"],
+      });
+
+      onProgress?.({
+        type: "complete",
+        stage: "complete",
+        message: removedMessage,
+        current: 1,
+        total: 1,
+        percent: 100,
+        result: removedResult,
+      });
+
+      return removedResult;
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

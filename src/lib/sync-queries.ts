@@ -32,6 +32,8 @@ export interface PackageSyncSummary {
   seatsLeft: number;
   hasMultiplePlans: boolean;
   showOnFront: boolean | null;
+  removedFromLive: boolean;
+  removedFromLiveAt: string | null;
   paymentCancellationLocked: boolean;
   isVisibleOnFront: boolean;
   frontVisibilityReason: FrontVisibilityReason;
@@ -189,7 +191,11 @@ export async function getSyncDashboardSnapshot(): Promise<{
     );
 
     const seatsLeft = Number(p.seatsLeft ?? 0);
-    const frontState = resolvePackageFrontVisibility(seatsLeft, d?.showOnFront);
+    const frontState = resolvePackageFrontVisibility(
+      seatsLeft,
+      d?.showOnFront,
+      d?.removedFromLive
+    );
 
     return {
       id: p.id,
@@ -203,6 +209,8 @@ export async function getSyncDashboardSnapshot(): Promise<{
       seatsLeft,
       hasMultiplePlans: Boolean(p.hasMultiplePlans),
       showOnFront: d?.showOnFront ?? null,
+      removedFromLive: Boolean(d?.removedFromLive),
+      removedFromLiveAt: d?.removedFromLiveAt ?? null,
       paymentCancellationLocked: Boolean(d?.paymentCancellationLocked),
       isVisibleOnFront: frontState.visible,
       frontVisibilityReason: frontState.reason,

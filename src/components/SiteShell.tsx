@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
+import { FloatingWhatsApp } from "@/components/FloatingWhatsApp";
 import type { NavDestinationMenu } from "@/lib/queries";
 
 export function SiteShell({
@@ -24,6 +25,7 @@ export function SiteShell({
       <Navbar menus={navMenus} />
       <main className="flex-1">{children}</main>
       <Footer menus={navMenus} />
+      <FloatingWhatsApp />
     </>
   );
 }

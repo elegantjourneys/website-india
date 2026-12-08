@@ -129,6 +129,8 @@ export interface PaymentCancellationDetail {
 
 export interface PackageDetailData {
   showOnFront?: boolean | null;
+  removedFromLive?: boolean | null;
+  removedFromLiveAt?: string | null;
   paymentCancellationLocked?: boolean | null;
   fdCode?: string;
   heroTitle?: string;

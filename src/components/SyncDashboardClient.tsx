@@ -697,6 +697,12 @@ export function SyncDashboardClient({
                         <span className="text-[11px] text-slate-400">
                           {pkg.destinationName}
                         </span>
+                        {pkg.removedFromLive && (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                            <XCircle className="h-3 w-3" />
+                            Removed from Live (Hidden from Front)
+                          </span>
+                        )}
                       </div>
 
                       {/* Live Home & Detail/Plan Sync Status */}

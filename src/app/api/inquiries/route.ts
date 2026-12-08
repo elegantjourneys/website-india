@@ -6,6 +6,13 @@ import {
   resolveStartingOffer,
 } from "@/lib/commission";
 import { getCommissionRule } from "@/lib/commission-server";
+import { verifyEmailVerifiedToken } from "@/lib/email-otp";
+import {
+  buildAdminNotificationEmail,
+  buildUserConfirmationEmail,
+  type SubmissionEmailDetails,
+} from "@/lib/email-templates";
+import { getMailerConfig, isMailerConfigured, sendMail } from "@/lib/mailer";
 import type { PackageDetailData } from "@/types/package-detail";
 
 const inquirySchema = z.object({
@@ -22,6 +29,11 @@ const inquirySchema = z.object({
   budgetTier: z.string().trim().min(2, "Please choose a preferred investment tier."),
   travelStyle: z.string().trim().optional().nullable(),
   notes: z.string().trim().max(4000).optional().nullable(),
+  otpVerifiedToken: z
+    .string()
+    .trim()
+    .min(10, "Please verify your email address with the OTP before submitting."),
+  otpPurpose: z.enum(["hold-seats", "inquire"]).optional(),
 });
 
 function generateReferenceCode(): string {
@@ -158,9 +170,22 @@ export async function POST(request: NextRequest) {
 
   const data = parsed.data;
 
+  const otpCheck = verifyEmailVerifiedToken(
+    data.otpVerifiedToken,
+    data.email,
+    data.otpPurpose
+  );
+  if (!otpCheck.ok) {
+    return NextResponse.json({ error: otpCheck.error }, { status: 400 });
+  }
+
   try {
     let packageId: string | null = null;
     let packageSnapshot: object | null = null;
+    let emailPkgTitle: string | null = null;
+    let emailDestName: string | null = data.destinationSlug || null;
+    let emailPlanName: string | null = data.selectedPlan || null;
+    let emailPricing: SubmissionEmailDetails["pricing"] = null;
 
     if (data.packageSlug) {
       const [pkg, commissionRule] = await Promise.all([
@@ -245,6 +270,16 @@ export async function POST(request: NextRequest) {
           itineraryDays,
           paymentCancellation: d?.paymentCancellation ?? null,
         };
+
+        emailPkgTitle = pkg.title;
+        emailDestName = pkg.destination?.name ?? emailDestName;
+        emailPlanName = rawOffer.planName ?? emailPlanName;
+        emailPricing = {
+          basePricePerGuest: commBreakdown.basePrice,
+          commissionAmount: commBreakdown.commissionAmount,
+          finalPricePerGuest: commBreakdown.finalPrice,
+          appliedLabel: commBreakdown.appliedLabel,
+        };
       }
     }
 
@@ -278,7 +313,81 @@ export async function POST(request: NextRequest) {
       await persistPackageSnapshot(inquiry.id, packageSnapshot);
     }
 
-    return NextResponse.json({ inquiry }, { status: 201 });
+    let userEmailSent = false;
+    let adminEmailSent = false;
+
+    if (isMailerConfigured()) {
+      const mailerCfg = getMailerConfig();
+      const isSeatHold = /seat hold/i.test(
+        `${data.budgetTier} ${data.travelStyle ?? ""}`
+      );
+      const upiMatch = data.notes?.match(/UPI Ref:\s*([^|]+)/i);
+      const upiRef = upiMatch ? upiMatch[1].trim() : null;
+      const submittedAtIst = new Date(inquiry.createdAt).toLocaleString(
+        "en-IN",
+        { timeZone: "Asia/Kolkata" }
+      );
+      const origin =
+        request.nextUrl?.origin || process.env.NEXT_PUBLIC_SITE_URL || "";
+
+      const emailDetails: SubmissionEmailDetails = {
+        isSeatHold,
+        referenceCode: inquiry.referenceCode,
+        fullName: inquiry.fullName,
+        email: inquiry.email,
+        phone: data.phone || null,
+        packageTitle: emailPkgTitle,
+        destinationName: emailDestName,
+        selectedPlan: emailPlanName,
+        selectedCity: data.selectedCity || null,
+        travelDate: data.travelDate || null,
+        durationDays: data.durationDays ?? null,
+        guestsCount: data.guestsCount,
+        budgetTier: data.budgetTier,
+        travelStyle: data.travelStyle || null,
+        notes: data.notes || null,
+        upiRef,
+        holdAmountInr: isSeatHold ? data.guestsCount * 1000 : null,
+        submittedAtIst,
+        pricing: emailPricing,
+        adminDashboardUrl: origin ? `${origin}/admin` : undefined,
+      };
+
+      const userMail = buildUserConfirmationEmail(emailDetails);
+      const adminMail = buildAdminNotificationEmail(emailDetails);
+
+      const [userRes, adminRes] = await Promise.allSettled([
+        sendMail({
+          to: inquiry.email,
+          subject: userMail.subject,
+          html: userMail.html,
+          text: userMail.text,
+          replyTo: mailerCfg.adminNotifyEmail,
+        }),
+        sendMail({
+          to: mailerCfg.adminNotifyEmail,
+          subject: adminMail.subject,
+          html: adminMail.html,
+          text: adminMail.text,
+          replyTo: inquiry.email,
+        }),
+      ]);
+
+      userEmailSent = userRes.status === "fulfilled";
+      adminEmailSent = adminRes.status === "fulfilled";
+
+      if (userRes.status === "rejected") {
+        console.error("Failed to send user confirmation email:", userRes.reason);
+      }
+      if (adminRes.status === "rejected") {
+        console.error("Failed to send admin notification email:", adminRes.reason);
+      }
+    }
+
+    return NextResponse.json(
+      { inquiry, emailStatus: { userEmailSent, adminEmailSent } },
+      { status: 201 }
+    );
   } catch (error) {
     console.error("Failed to save inquiry in PostgreSQL:", error);
     return NextResponse.json(

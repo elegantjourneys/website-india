@@ -17,7 +17,6 @@ import {
   Mail,
   MapPin,
   Minus,
-  Phone,
   Plane,
   Plus,
   Search,
@@ -2062,13 +2061,6 @@ export function PackageDetailClient({
                   Elegant Journeys Expert
                 </h3>
                 <div className="mt-1 flex flex-wrap items-center gap-4 text-xs text-slate-600">
-                  <a
-                    href="tel:+919811539696"
-                    className="inline-flex items-center gap-1 transition hover:text-[#1E3250]"
-                  >
-                    <Phone className="h-3.5 w-3.5 text-[#8F6327]" />
-                    +91 9811539696
-                  </a>
                   <a
                     href="mailto:sales@elegantjourneys.in"
                     className="inline-flex items-center gap-1 transition hover:text-[#1E3250]"

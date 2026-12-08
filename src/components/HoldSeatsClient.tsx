@@ -15,11 +15,11 @@ import {
   Lock,
   Mail,
   MapPin,
-  Phone,
   ShieldCheck,
   Sparkles,
   Users,
 } from "lucide-react";
+import { EmailOtpField } from "@/components/EmailOtpField";
 import type { PackageDTO } from "@/lib/queries";
 
 const HOLD_AMOUNT_PER_SEAT = 1000;
@@ -91,6 +91,7 @@ export function HoldSeatsClient({
   const [fullName, setFullName] = useState("");
   const [mobile, setMobile] = useState("");
   const [email, setEmail] = useState("");
+  const [otpVerifiedToken, setOtpVerifiedToken] = useState<string | null>(null);
   const [upiRef, setUpiRef] = useState("");
   const [agreed, setAgreed] = useState(false);
   const [copiedUpi, setCopiedUpi] = useState(false);
@@ -146,6 +147,12 @@ export function HoldSeatsClient({
       setErrorMsg("Please enter a valid email address.");
       return;
     }
+    if (!otpVerifiedToken) {
+      setErrorMsg(
+        "Please verify your email address using the OTP code before confirming."
+      );
+      return;
+    }
     if (!upiRef.trim()) {
       setErrorMsg("Please enter your UPI transaction / reference number.");
       return;
@@ -180,6 +187,8 @@ export function HoldSeatsClient({
           )} | UPI Ref: ${upiRef.trim()}${
             initialCity ? ` | City: ${initialCity}` : ""
           }${initialPlan ? ` | Plan: ${initialPlan}` : ""}`,
+          otpVerifiedToken,
+          otpPurpose: "hold-seats",
         }),
       });
       const json = await res.json();
@@ -454,24 +463,17 @@ export function HoldSeatsClient({
                 </div>
 
                 <div className="mt-4">
-                  <label
-                    htmlFor="hold-email"
-                    className="mb-1.5 block text-xs font-semibold tracking-wider text-slate-700 uppercase"
-                  >
-                    Email Address <span className="text-rose-500">*</span>
-                  </label>
-                  <input
+                  <EmailOtpField
                     id="hold-email"
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="aarav.sharma@example.in"
-                    className="w-full rounded-xl border border-slate-200 bg-[#FAF9F6] px-4 py-3 text-sm text-[#1E3250] transition focus:border-[#B4833E] focus:bg-white focus:outline-none"
+                    email={email}
+                    onEmailChange={setEmail}
+                    fullName={fullName}
+                    purpose="hold-seats"
+                    verifiedToken={otpVerifiedToken}
+                    onVerifiedChange={setOtpVerifiedToken}
+                    variant="gold"
+                    helperText="Your 24-hour hold confirmation dossier is sent to this verified email."
                   />
-                  <p className="mt-1.5 text-[11px] text-slate-500">
-                    Your 24-hour hold confirmation dossier is sent to this email.
-                  </p>
                 </div>
               </div>
 
@@ -755,13 +757,6 @@ export function HoldSeatsClient({
                 </ul>
 
                 <div className="mt-4 flex flex-wrap items-center gap-4 border-t border-slate-100 pt-3.5 text-xs font-medium text-[#1E3250]">
-                  <a
-                    href="tel:+919811539696"
-                    className="inline-flex items-center gap-1.5 transition hover:text-[#8F6327]"
-                  >
-                    <Phone className="h-3.5 w-3.5 text-[#8F6327]" />
-                    +91 98115 39696
-                  </a>
                   <a
                     href="mailto:sales@elegantjourneys.in"
                     className="inline-flex items-center gap-1.5 transition hover:text-[#8F6327]"

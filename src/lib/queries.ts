@@ -258,25 +258,42 @@ export async function getDestinations(): Promise<{
   try {
     const rows = await prisma.destination.findMany({
       orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
-      include: { _count: { select: { packages: true } } },
+      include: {
+        packages: {
+          select: {
+            seatsLeft: true,
+            detailData: true,
+          },
+        },
+      },
     });
 
     if (rows.length > 0) {
       return {
         fromDatabase: true,
-        items: rows.map((d) => ({
-          id: d.id,
-          slug: d.slug,
-          name: d.name,
-          region: d.region,
-          tagline: d.tagline,
-          description: d.description,
-          heroImage: d.heroImage,
-          bestSeason: d.bestSeason,
-          featured: d.featured,
-          sortOrder: d.sortOrder,
-          packageCount: d._count.packages,
-        })),
+        items: rows.map((d) => {
+          const visibleCount = d.packages.filter((p) => {
+            const rawDetail = (p.detailData ?? null) as PackageDetailData | null;
+            return resolvePackageFrontVisibility(
+              p.seatsLeft ?? 20,
+              rawDetail?.showOnFront,
+              rawDetail?.removedFromLive
+            ).visible;
+          }).length;
+          return {
+            id: d.id,
+            slug: d.slug,
+            name: d.name,
+            region: d.region,
+            tagline: d.tagline,
+            description: d.description,
+            heroImage: d.heroImage,
+            bestSeason: d.bestSeason,
+            featured: d.featured,
+            sortOrder: d.sortOrder,
+            packageCount: visibleCount,
+          };
+        }),
       };
     }
   } catch {
@@ -344,7 +361,8 @@ export async function getPackages(filters?: {
             (item) =>
               resolvePackageFrontVisibility(
                 item.seatsLeft,
-                item.detailData?.showOnFront
+                item.detailData?.showOnFront,
+                item.detailData?.removedFromLive
               ).visible
           );
         hydrated.sort(
@@ -420,6 +438,10 @@ export async function getPackageBySlug(slugOrExternalId: string): Promise<{
     });
 
     if (pkg) {
+      const rawDetail = (pkg.detailData ?? null) as PackageDetailData | null;
+      if (rawDetail?.removedFromLive) {
+        return { fromDatabase: true, item: null, reviews: [] };
+      }
       const todayIso = new Date().toISOString().slice(0, 10);
       return {
         fromDatabase: true,
@@ -584,7 +606,8 @@ export async function getNavigationMenus(): Promise<NavDestinationMenu[]> {
     if (
       !resolvePackageFrontVisibility(
         row.seatsLeft ?? 20,
-        rawDetail?.showOnFront
+        rawDetail?.showOnFront,
+        rawDetail?.removedFromLive
       ).visible
     ) {
       continue;

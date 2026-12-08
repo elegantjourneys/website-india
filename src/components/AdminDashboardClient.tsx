@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   Building2,
   CalendarCheck,
@@ -134,9 +135,9 @@ export function AdminDashboardClient({
 
   const [pkgSearch, setPkgSearch] = useState("");
   const [pkgFilter, setPkgFilter] = useState<"ALL" | "MULTI" | "SINGLE">("ALL");
-  const [frontFilter, setFrontFilter] = useState<"ALL" | "SHOWN" | "HIDDEN">(
-    "ALL"
-  );
+  const [frontFilter, setFrontFilter] = useState<
+    "ALL" | "SHOWN" | "HIDDEN" | "REMOVED"
+  >("ALL");
   const [editingPackageId, setEditingPackageId] = useState<string | null>(null);
   const [editorInitialTab, setEditorInitialTab] = useState<"overview" | "policy">(
     "overview"
@@ -490,7 +491,9 @@ export function AdminDashboardClient({
     if (pkgFilter === "MULTI" && p.plansCount <= 1) return false;
     if (pkgFilter === "SINGLE" && p.plansCount > 1) return false;
     if (frontFilter === "SHOWN" && !p.isVisibleOnFront) return false;
-    if (frontFilter === "HIDDEN" && p.isVisibleOnFront) return false;
+    if (frontFilter === "HIDDEN" && (p.isVisibleOnFront || p.removedFromLive))
+      return false;
+    if (frontFilter === "REMOVED" && !p.removedFromLive) return false;
     const q = pkgSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -1375,7 +1378,15 @@ export function AdminDashboardClient({
                         {
                           key: "HIDDEN",
                           label: `Hidden (${
-                            packages.filter((p) => !p.isVisibleOnFront).length
+                            packages.filter(
+                              (p) => !p.isVisibleOnFront && !p.removedFromLive
+                            ).length
+                          })`,
+                        },
+                        {
+                          key: "REMOVED",
+                          label: `Removed from Live (${
+                            packages.filter((p) => p.removedFromLive).length
                           })`,
                         },
                       ].map((t) => (
@@ -1383,11 +1394,13 @@ export function AdminDashboardClient({
                           key={t.key}
                           type="button"
                           onClick={() =>
-                            setFrontFilter(t.key as "ALL" | "SHOWN" | "HIDDEN")
+                            setFrontFilter(
+                              t.key as "ALL" | "SHOWN" | "HIDDEN" | "REMOVED"
+                            )
                           }
                           className={`rounded-md px-2.5 py-1 transition ${
                             frontFilter === t.key
-                              ? t.key === "HIDDEN"
+                              ? t.key === "HIDDEN" || t.key === "REMOVED"
                                 ? "bg-rose-500 text-white shadow-2xs"
                                 : t.key === "SHOWN"
                                 ? "bg-emerald-600 text-white shadow-2xs"
@@ -1425,7 +1438,9 @@ export function AdminDashboardClient({
                       <div
                         key={pkg.id}
                         className={`flex flex-col justify-between gap-3 px-6 py-3.5 transition lg:flex-row lg:items-center ${
-                          pkg.isVisibleOnFront
+                          pkg.removedFromLive
+                            ? "bg-rose-50/40 hover:bg-rose-50/60"
+                            : pkg.isVisibleOnFront
                             ? "bg-white hover:bg-slate-50/70"
                             : "bg-amber-50/30 hover:bg-amber-50/50"
                         }`}
@@ -1468,7 +1483,10 @@ export function AdminDashboardClient({
                               })()}
                               <span
                                 className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                                  pkg.isVisibleOnFront
+                                  pkg.frontVisibilityReason ===
+                                  "removed_from_live"
+                                    ? "border border-rose-200 bg-rose-100 text-rose-800"
+                                    : pkg.isVisibleOnFront
                                     ? pkg.frontVisibilityReason ===
                                       "shown_override"
                                       ? "bg-blue-50 text-blue-700"
@@ -1476,11 +1494,20 @@ export function AdminDashboardClient({
                                     : "bg-amber-100 text-amber-800"
                                 }`}
                               >
-                                {pkg.frontVisibilityReason === "hidden_low_seats"
+                                {pkg.frontVisibilityReason ===
+                                  "removed_from_live" && (
+                                  <AlertTriangle className="h-3 w-3 text-rose-600" />
+                                )}
+                                {pkg.frontVisibilityReason ===
+                                "removed_from_live"
+                                  ? "Removed from Live"
+                                  : pkg.frontVisibilityReason ===
+                                    "hidden_low_seats"
                                   ? `Auto-Hidden (≤2 seats: ${pkg.seatsLeft})`
                                   : pkg.frontVisibilityReason === "hidden_manual"
                                   ? "Hidden"
-                                  : pkg.frontVisibilityReason === "shown_override"
+                                  : pkg.frontVisibilityReason ===
+                                    "shown_override"
                                   ? `Shown Override (${pkg.seatsLeft} seats)`
                                   : "Live"}
                               </span>
@@ -1543,29 +1570,41 @@ export function AdminDashboardClient({
                           <button
                             type="button"
                             onClick={() => handleToggleFrontShow(pkg)}
-                            disabled={rowToggling}
-                            className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold text-white shadow-2xs transition disabled:opacity-50 ${
-                              pkg.isVisibleOnFront
-                                ? "bg-emerald-600 hover:bg-emerald-700"
-                                : "bg-rose-500 hover:bg-rose-600"
+                            disabled={rowToggling || pkg.removedFromLive}
+                            className={`inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold shadow-2xs transition disabled:cursor-not-allowed ${
+                              pkg.removedFromLive
+                                ? "border border-rose-200 bg-rose-100 text-rose-800 opacity-90"
+                                : pkg.isVisibleOnFront
+                                ? "bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                                : "bg-rose-500 text-white hover:bg-rose-600 disabled:opacity-50"
                             }`}
                             title={
-                              pkg.isVisibleOnFront
+                              pkg.removedFromLive
+                                ? "Removed from live source — kept in database and hidden from storefront"
+                                : pkg.isVisibleOnFront
                                 ? "Showing on storefront — click to hide"
                                 : "Hidden on storefront — click to show"
                             }
                           >
                             {rowToggling ? (
                               <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : pkg.removedFromLive ? (
+                              <AlertTriangle className="h-3 w-3 text-rose-600" />
                             ) : pkg.isVisibleOnFront ? (
                               <Eye className="h-3 w-3" />
                             ) : (
                               <EyeOff className="h-3 w-3" />
                             )}
-                            <span>{pkg.isVisibleOnFront ? "Show: ON" : "Show: OFF"}</span>
+                            <span>
+                              {pkg.removedFromLive
+                                ? "Removed"
+                                : pkg.isVisibleOnFront
+                                ? "Show: ON"
+                                : "Show: OFF"}
+                            </span>
                           </button>
 
-                          {pkg.showOnFront !== null && (
+                          {!pkg.removedFromLive && pkg.showOnFront !== null && (
                             <button
                               type="button"
                               onClick={() => handleToggleFrontShow(pkg, null)}
@@ -1590,15 +1629,17 @@ export function AdminDashboardClient({
                             <span>Edit</span>
                           </button>
 
-                          <Link
-                            href={href}
-                            target="_blank"
-                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-semibold text-sky-700 transition hover:border-sky-300 hover:bg-sky-100"
-                            title="Open storefront page"
-                          >
-                            <span>View</span>
-                            <ExternalLink className="h-3 w-3 text-sky-600" />
-                          </Link>
+                          {!pkg.removedFromLive && (
+                            <Link
+                              href={href}
+                              target="_blank"
+                              className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-semibold text-sky-700 transition hover:border-sky-300 hover:bg-sky-100"
+                              title="Open storefront page"
+                            >
+                              <span>View</span>
+                              <ExternalLink className="h-3 w-3 text-sky-600" />
+                            </Link>
+                          )}
 
                           <button
                             type="button"

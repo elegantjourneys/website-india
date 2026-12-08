@@ -16,7 +16,7 @@ const AFFILIATIONS: AffiliationItem[] = [
     id: "ministry-of-tourism",
     title: "Ministry of Tourism",
     authority: "Government of India",
-    credentialNote: "Approved Inbound Tour Operator",
+    credentialNote: "Approved Tour Operator",
     logo: "/images/affiliations/ministry-of-tourism.png",
     alt: "Approved by Ministry of Tourism, Government of India",
   },

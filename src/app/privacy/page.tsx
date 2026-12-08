@@ -46,9 +46,12 @@ export default function PrivacyPage() {
             <p className="mt-2">
               To update or remove your inquiry or subscription record, contact
               our privacy desk at{" "}
-              <span className="font-medium text-blue-700">
-                concierge@elegantjourneys.travel
-              </span>
+              <a
+                href="mailto:sales@elegantjourneys.in"
+                className="font-medium text-blue-700 hover:underline"
+              >
+                sales@elegantjourneys.in
+              </a>
               .
             </p>
           </div>

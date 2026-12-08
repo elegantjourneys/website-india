@@ -189,7 +189,8 @@ function buildSummaryFromPackage(p: {
 
   const frontState = resolvePackageFrontVisibility(
     p.seatsLeft,
-    d?.showOnFront
+    d?.showOnFront,
+    d?.removedFromLive
   );
 
   return {
@@ -204,6 +205,8 @@ function buildSummaryFromPackage(p: {
     seatsLeft: p.seatsLeft,
     hasMultiplePlans: Boolean(p.hasMultiplePlans),
     showOnFront: d?.showOnFront ?? null,
+    removedFromLive: Boolean(d?.removedFromLive),
+    removedFromLiveAt: d?.removedFromLiveAt ?? null,
     paymentCancellationLocked: Boolean(d?.paymentCancellationLocked),
     isVisibleOnFront: frontState.visible,
     frontVisibilityReason: frontState.reason,
@@ -340,6 +343,8 @@ export async function GET(
         heroImage: pkg.heroImage,
         highlights: pkg.highlights,
         showOnFront: normalizedDetail.showOnFront ?? null,
+        removedFromLive: Boolean(normalizedDetail.removedFromLive),
+        removedFromLiveAt: normalizedDetail.removedFromLiveAt ?? null,
         detailData: normalizedDetail,
       },
     });

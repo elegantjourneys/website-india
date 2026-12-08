@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { EmailOtpField } from "@/components/EmailOtpField";
 import type { DestinationDTO, PackageDTO } from "@/lib/queries";
 
 interface InquiryFormProps {
@@ -56,6 +57,7 @@ export function InquiryForm({
 }: InquiryFormProps) {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
+  const [otpVerifiedToken, setOtpVerifiedToken] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
   const [packageSlug, setPackageSlug] = useState(initialPackageSlug);
   const [destinationSlug, setDestinationSlug] = useState(initialDestinationSlug);
@@ -89,8 +91,16 @@ export function InquiryForm({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setSubmitting(true);
     setSubmitError("");
+
+    if (!otpVerifiedToken) {
+      setSubmitError(
+        "Please verify your email address using the OTP code before submitting."
+      );
+      return;
+    }
+
+    setSubmitting(true);
 
     try {
       const res = await fetch("/api/inquiries", {
@@ -108,6 +118,8 @@ export function InquiryForm({
           budgetTier,
           travelStyle,
           notes: notes || null,
+          otpVerifiedToken,
+          otpPurpose: "inquire",
         }),
       });
 
@@ -190,6 +202,7 @@ export function InquiryForm({
                 onClick={() => {
                   setCreatedRef(null);
                   setNotes("");
+                  setOtpVerifiedToken(null);
                 }}
                 className="mt-8 rounded-full border border-[#0B1B34]/20 px-6 py-2.5 text-xs font-semibold tracking-wider text-[#0B1B34] uppercase transition hover:border-[#0B1B34]"
               >
@@ -223,22 +236,6 @@ export function InquiryForm({
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold tracking-wider text-slate-700 uppercase">
-                    Email Address *
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="aarav.sharma@example.in"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-5 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1.5 block text-xs font-semibold tracking-wider text-slate-700 uppercase">
                     Phone / WhatsApp (Optional)
                   </label>
                   <input
@@ -249,32 +246,45 @@ export function InquiryForm({
                     className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
                   />
                 </div>
-                <div>
-                  <label
-                    htmlFor="inquiry-travel-date"
-                    className="mb-1.5 block text-xs font-semibold tracking-wider text-slate-700 uppercase"
+              </div>
+
+              <EmailOtpField
+                id="inquire-email"
+                email={email}
+                onEmailChange={setEmail}
+                fullName={fullName}
+                purpose="inquire"
+                verifiedToken={otpVerifiedToken}
+                onVerifiedChange={setOtpVerifiedToken}
+                variant="concierge"
+                helperText="We verify your email via OTP and send your concierge dossier confirmation here."
+              />
+
+              <div>
+                <label
+                  htmlFor="inquiry-travel-date"
+                  className="mb-1.5 block text-xs font-semibold tracking-wider text-slate-700 uppercase"
+                >
+                  Preferred Travel Window
+                </label>
+                <div className="relative">
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label="Open calendar"
+                    onClick={() => travelDateInputRef.current?.showPicker?.()}
+                    className="absolute top-3.5 left-3.5 text-[#9C7936] hover:text-[#0B1B34]"
                   >
-                    Preferred Travel Window
-                  </label>
-                  <div className="relative">
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label="Open calendar"
-                      onClick={() => travelDateInputRef.current?.showPicker?.()}
-                      className="absolute top-3.5 left-3.5 text-[#9C7936] hover:text-[#0B1B34]"
-                    >
-                      <Calendar className="h-4 w-4" />
-                    </button>
-                    <input
-                      ref={travelDateInputRef}
-                      id="inquiry-travel-date"
-                      type="date"
-                      value={travelDate}
-                      onChange={(e) => setTravelDate(e.target.value)}
-                      className="w-full rounded-xl border border-slate-300 bg-white py-3 pr-4 pl-10 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
-                    />
-                  </div>
+                    <Calendar className="h-4 w-4" />
+                  </button>
+                  <input
+                    ref={travelDateInputRef}
+                    id="inquiry-travel-date"
+                    type="date"
+                    value={travelDate}
+                    onChange={(e) => setTravelDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white py-3 pr-4 pl-10 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
+                  />
                 </div>
               </div>
 

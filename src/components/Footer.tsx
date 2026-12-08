@@ -6,7 +6,6 @@ import {
   Info,
   Mail,
   MapPin,
-  Phone,
   ShieldCheck,
 } from "lucide-react";
 import { NewsletterForm } from "@/components/NewsletterForm";
@@ -303,26 +302,6 @@ export function Footer({ menus }: { menus: NavDestinationMenu[] }) {
               </p>
 
               <div className="mb-2.5 space-y-1.5">
-                <a
-                  href="tel:+919811539696"
-                  className="group flex items-center justify-between rounded-md border border-[#E6E0D5] bg-[#FAF8F4] px-3 py-2 transition hover:translate-x-0.5 hover:border-[#B86B00] hover:bg-white hover:shadow-xs"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <span className="inline-flex h-5 w-7 items-center justify-center rounded-xs border border-[#DED8CD] bg-white text-[10px] font-bold tracking-wider text-[#945D0B]">
-                      IN
-                    </span>
-                    <span className="text-xs font-bold tracking-wider text-[#524C43] uppercase">
-                      India Desk
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-[#171411] tabular-nums transition group-hover:text-[#B86B00]">
-                      +91 98115 39696
-                    </span>
-                    <Phone className="h-3.5 w-3.5 text-[#B86B00] opacity-60 transition group-hover:opacity-100" />
-                  </div>
-                </a>
-
                 <div className="flex items-center justify-between rounded-md border border-[#E6E0D5] bg-[#FAF8F4] px-3 py-2 text-xs text-[#524C43]">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-[#171411]">
                     <MapPin className="h-3.5 w-3.5 text-[#B86B00]" />

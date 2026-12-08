@@ -315,7 +315,8 @@ export async function getAdminDashboardData() {
       const d = (pkg.detailData ?? null) as PackageDetailData | null;
       const frontState = resolvePackageFrontVisibility(
         pkg.seatsLeft,
-        d?.showOnFront
+        d?.showOnFront,
+        d?.removedFromLive
       );
       const rawItinerary = Array.isArray(pkg.itinerary)
         ? (pkg.itinerary as Array<{

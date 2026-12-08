@@ -4,17 +4,20 @@ export type FrontVisibilityReason =
   | "shown"
   | "shown_override"
   | "hidden_manual"
-  | "hidden_low_seats";
+  | "hidden_low_seats"
+  | "removed_from_live";
 
 /**
  * Determines whether a package should appear on public storefront listings.
+ * - `removedFromLive === true`: removed from source live site (always hidden on front, kept in DB)
  * - `showOnFront === false`: manually hidden via Admin
  * - `showOnFront === true`: manually shown via Admin (overrides <= 2 seats auto-hide)
  * - `showOnFront == null`: auto mode -> hidden when remaining seats <= 2
  */
 export function resolvePackageFrontVisibility(
   seatsLeft: number,
-  showOnFront?: boolean | null
+  showOnFront?: boolean | null,
+  removedFromLive?: boolean | null
 ): {
   visible: boolean;
   reason: FrontVisibilityReason;
@@ -23,6 +26,9 @@ export function resolvePackageFrontVisibility(
   const safeSeatsLeft = Math.max(0, Math.round(seatsLeft));
   const isLowSeats = safeSeatsLeft <= AUTO_HIDE_SEATS_THRESHOLD;
 
+  if (removedFromLive === true) {
+    return { visible: false, reason: "removed_from_live", isLowSeats };
+  }
   if (showOnFront === false) {
     return { visible: false, reason: "hidden_manual", isLowSeats };
   }

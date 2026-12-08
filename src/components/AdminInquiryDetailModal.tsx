@@ -332,9 +332,24 @@ export function AdminInquiryDetailModal({
                   </span>
                 )}
                 {pkg?.status === "HIDDEN_FROM_FRONT" && (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                    <EyeOff className="h-3 w-3" />
-                    Hidden from Front (Saved in Catalog)
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                      pkg.visibilityReason === "removed_from_live"
+                        ? "border-rose-200 bg-rose-50 text-rose-700"
+                        : "border-amber-300 bg-amber-50 text-amber-800"
+                    }`}
+                  >
+                    {pkg.visibilityReason === "removed_from_live" ? (
+                      <>
+                        <AlertTriangle className="h-3 w-3" />
+                        Removed from Live (Hidden from Front)
+                      </>
+                    ) : (
+                      <>
+                        <EyeOff className="h-3 w-3" />
+                        Hidden from Front (Saved in Catalog)
+                      </>
+                    )}
                   </span>
                 )}
                 {pkg?.status === "REMOVED" && (
@@ -343,7 +358,9 @@ export function AdminInquiryDetailModal({
                     Package Removed (Showing Snapshot)
                   </span>
                 )}
-                {pkg?.slug && pkg.status !== "REMOVED" && (
+                {pkg?.slug &&
+                  pkg.status !== "REMOVED" &&
+                  pkg.visibilityReason !== "removed_from_live" && (
                   <Link
                     href={`/journeys/${pkg.slug}`}
                     target="_blank"
