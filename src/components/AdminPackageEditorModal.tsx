@@ -11,16 +11,19 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Image as ImageIcon,
   Layers,
   ListChecks,
   Loader2,
   Lock,
   Plus,
+  RefreshCw,
   Save,
   ShieldCheck,
   Sparkles,
   Trash2,
   Unlock,
+  Upload,
   X,
 } from "lucide-react";
 import { resolvePackageFrontVisibility } from "@/lib/seat-availability";
@@ -52,6 +55,10 @@ interface EditablePackagePayload {
   seatsTotal: number;
   durationDays: number;
   heroImage: string;
+  galleryImages?: string[];
+  sourceImageUrl?: string | null;
+  externalId?: string | null;
+  heroImageLocked?: boolean;
   highlights: string[];
   showOnFront: boolean | null;
   removedFromLive?: boolean;
@@ -108,6 +115,8 @@ export function AdminPackageEditorModal({
 }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [uploadingKey, setUploadingKey] = useState<string | null>(null);
+  const [syncingImage, setSyncingImage] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [tab, setTab] = useState<EditorTab>(initialTab);
@@ -153,6 +162,176 @@ export function AdminPackageEditorModal({
     );
   }
 
+  async function uploadImageFile(
+    file: File,
+    prefix: string
+  ): Promise<string | null> {
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("prefix", prefix);
+    const res = await fetch("/api/admin/upload", {
+      method: "POST",
+      body: formData,
+    });
+    const data = await res.json();
+    if (!res.ok || !data.url) {
+      throw new Error(data.error ?? "Image upload failed.");
+    }
+    return String(data.url);
+  }
+
+  async function handleHeroUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !form) return;
+    setUploadingKey("hero");
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const url = await uploadImageFile(file, form.slug || "package");
+      if (!url) return;
+      setForm((prev) => {
+        if (!prev) return prev;
+        const prevGallery = (prev.galleryImages ?? []).filter(
+          (g) => g && g !== prev.heroImage
+        );
+        return {
+          ...prev,
+          heroImage: url,
+          galleryImages: Array.from(new Set([url, ...prevGallery])),
+          heroImageLocked: true,
+          detailData: {
+            ...prev.detailData,
+            heroImageLocked: true,
+          },
+        };
+      });
+      setSuccessMsg(
+        "Cover image uploaded & locked from sync. Click Save Changes to publish."
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to upload cover image."
+      );
+    } finally {
+      setUploadingKey(null);
+    }
+  }
+
+  async function handleGalleryUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !form) return;
+    setUploadingKey("gallery");
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const url = await uploadImageFile(file, `${form.slug || "pkg"}-gallery`);
+      if (!url) return;
+      setForm((prev) =>
+        prev
+          ? {
+              ...prev,
+              galleryImages: Array.from(
+                new Set([
+                  ...(prev.galleryImages?.length
+                    ? prev.galleryImages
+                    : [prev.heroImage]),
+                  url,
+                ].filter(Boolean))
+              ),
+            }
+          : prev
+      );
+      setSuccessMsg("Gallery image uploaded. Click Save Changes to publish.");
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to upload gallery image."
+      );
+    } finally {
+      setUploadingKey(null);
+    }
+  }
+
+  async function handleHotelImageUpload(
+    e: React.ChangeEvent<HTMLInputElement>,
+    hotelIndex: number
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !form) return;
+    setUploadingKey(`hotel-${hotelIndex}`);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const url = await uploadImageFile(
+        file,
+        `${form.slug || "pkg"}-hotel-${hotelIndex + 1}`
+      );
+      if (!url) return;
+      updateDetail((d) => ({
+        ...d,
+        hotels: (d.hotels ?? []).map((item, idx) =>
+          idx === hotelIndex ? { ...item, image: url } : item
+        ),
+      }));
+      setSuccessMsg("Hotel image uploaded. Click Save Changes to publish.");
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Failed to upload hotel image."
+      );
+    } finally {
+      setUploadingKey(null);
+    }
+  }
+
+  async function handleSyncImageFromLive() {
+    if (!form) return;
+    setSyncingImage(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await fetch(`/api/admin/packages/${form.id}/sync-image`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error ?? "Failed to sync package image from live.");
+        return;
+      }
+
+      const freshRes = await fetch(`/api/admin/packages/${form.id}`, {
+        cache: "no-store",
+      });
+      const freshData = await freshRes.json();
+      if (freshRes.ok && freshData.package) {
+        setForm(freshData.package as EditablePackagePayload);
+      } else {
+        setForm((prev) =>
+          prev
+            ? {
+                ...prev,
+                heroImage: data.heroImage ?? prev.heroImage,
+                galleryImages: data.galleryImages ?? prev.galleryImages,
+                sourceImageUrl: data.sourceImageUrl ?? prev.sourceImageUrl,
+                heroImageLocked: false,
+                detailData: {
+                  ...prev.detailData,
+                  heroImageLocked: false,
+                },
+              }
+            : prev
+        );
+      }
+
+      setSuccessMsg(data.message ?? "Package image synced from live.");
+    } catch {
+      setErrorMsg("Network error while syncing package image.");
+    } finally {
+      setSyncingImage(false);
+    }
+  }
+
   async function handleSave() {
     if (!form) return;
     setSaving(true);
@@ -176,6 +355,9 @@ export function AdminPackageEditorModal({
         pricePerGuest: Number(form.pricePerGuest) || 0,
         seatsLeft: Number(form.seatsLeft) || 0,
         seatsTotal: Math.max(1, Number(form.seatsTotal) || 1),
+        heroImage: form.heroImage,
+        galleryImages: form.galleryImages ?? [form.heroImage],
+        heroImageLocked: Boolean(form.detailData.heroImageLocked),
         highlights: form.highlights,
         sightseeingList: d.sightseeingList ?? [],
         inclusions: d.inclusions ?? [],
@@ -536,6 +718,208 @@ export function AdminPackageEditorModal({
               {/* TAB: OVERVIEW */}
               {tab === "overview" && (
                 <div className="space-y-6">
+                  {/* Cover & Gallery Image Editor + Live Image Sync */}
+                  <div className="rounded-2xl border border-[#E7DEC9] bg-[#FAF8F4] p-4 sm:p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E7DEC9] pb-3">
+                      <div className="flex items-center gap-2">
+                        <ImageIcon className="h-4 w-4 text-[#8F6327]" />
+                        <h4 className="text-xs font-bold tracking-wider text-[#1E3250] uppercase">
+                          Package Cover &amp; Gallery Images
+                        </h4>
+                        {form.detailData.heroImageLocked ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                            <Lock className="h-2.5 w-2.5" />
+                            Custom Locked
+                          </span>
+                        ) : /^\/images\/hero-|^\/images\/dest-/.test(
+                            form.heroImage
+                          ) ? (
+                          <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                            Fallback / Not Synced
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-800">
+                            Synced Image
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(form.externalId || form.sourceImageUrl) && (
+                          <button
+                            type="button"
+                            onClick={handleSyncImageFromLive}
+                            disabled={syncingImage || uploadingKey !== null}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
+                            title="Re-download package & hotel images from live source"
+                          >
+                            {syncingImage ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="h-3.5 w-3.5" />
+                            )}
+                            {syncingImage
+                              ? "Syncing Image..."
+                              : "Sync Image from Live"}
+                          </button>
+                        )}
+
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#1E3250] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#142238]">
+                          {uploadingKey === "hero" ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {uploadingKey === "hero"
+                              ? "Uploading..."
+                              : "Upload Cover Image"}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,image/avif"
+                            onChange={handleHeroUpload}
+                            disabled={uploadingKey !== null}
+                            className="hidden"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-start">
+                      <div className="relative h-32 w-full shrink-0 overflow-hidden rounded-xl border border-[#DED8CD] bg-slate-100 sm:w-52">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={form.heroImage || "/images/hero-udaipur.jpg"}
+                          alt={form.title}
+                          className="h-full w-full object-cover"
+                        />
+                      </div>
+
+                      <div className="min-w-0 flex-1 space-y-3">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                            Cover Image URL (upload above or paste URL)
+                          </label>
+                          <input
+                            type="text"
+                            value={form.heroImage}
+                            onChange={(e) => {
+                              const nextUrl = e.target.value;
+                              setForm((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      heroImage: nextUrl,
+                                      heroImageLocked: true,
+                                      detailData: {
+                                        ...prev.detailData,
+                                        heroImageLocked: true,
+                                      },
+                                    }
+                                  : prev
+                              );
+                            }}
+                            placeholder="/images/synced/... or /api/media/uploads/... or https://..."
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#B4833E] focus:outline-none"
+                          />
+                        </div>
+
+                        <label className="flex cursor-pointer items-center gap-2 text-[11px] font-medium text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(form.detailData.heroImageLocked)}
+                            onChange={(e) => {
+                              const locked = e.target.checked;
+                              setForm((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      heroImageLocked: locked,
+                                      detailData: {
+                                        ...prev.detailData,
+                                        heroImageLocked: locked,
+                                      },
+                                    }
+                                  : prev
+                              );
+                            }}
+                            className="accent-[#1E3250]"
+                          />
+                          <span>
+                            Lock cover image (prevent catalog auto-sync from
+                            overwriting uploaded/changed image)
+                          </span>
+                        </label>
+
+                        {/* Gallery Photos */}
+                        <div className="border-t border-[#E7DEC9] pt-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-600">
+                              Gallery Photos (
+                              {(form.galleryImages ?? []).length})
+                            </span>
+                            <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#E7DEC9] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1E3250] transition hover:border-[#B4833E]">
+                              {uploadingKey === "gallery" ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Plus className="h-3 w-3" />
+                              )}
+                              <span>Add Gallery Photo</span>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp,image/avif"
+                                onChange={handleGalleryUpload}
+                                disabled={uploadingKey !== null}
+                                className="hidden"
+                              />
+                            </label>
+                          </div>
+                          {(form.galleryImages ?? []).length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              {(form.galleryImages ?? []).map((imgUrl, gIdx) => (
+                                <div
+                                  key={`${imgUrl}-${gIdx}`}
+                                  className="group relative h-12 w-16 overflow-hidden rounded-lg border border-slate-200 bg-white"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={imgUrl}
+                                    alt={`Gallery ${gIdx + 1}`}
+                                    className="h-full w-full object-cover"
+                                  />
+                                  {imgUrl !== form.heroImage && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setForm((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                galleryImages: (
+                                                  prev.galleryImages ?? []
+                                                ).filter(
+                                                  (_, idx) => idx !== gIdx
+                                                ),
+                                              }
+                                            : prev
+                                        )
+                                      }
+                                      aria-label="Remove gallery photo"
+                                      className="absolute top-0.5 right-0.5 hidden rounded-full bg-rose-600 p-0.5 text-white group-hover:block"
+                                    >
+                                      <X className="h-2.5 w-2.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -1496,97 +1880,146 @@ export function AdminPackageEditorModal({
                         (h: HotelDetail, hIdx: number) => (
                           <div
                             key={`${h.name}-${hIdx}`}
-                            className="grid items-center gap-2 rounded-xl border border-slate-200 bg-[#FAF9F6] p-3 sm:grid-cols-12"
+                            className="space-y-2 rounded-xl border border-slate-200 bg-[#FAF9F6] p-3"
                           >
-                            <input
-                              type="text"
-                              value={h.name}
-                              onChange={(e) =>
-                                updateDetail((d) => ({
-                                  ...d,
-                                  hotels: (d.hotels ?? []).map((item, i) =>
-                                    i === hIdx
-                                      ? { ...item, name: e.target.value }
-                                      : item
-                                  ),
-                                }))
-                              }
-                              placeholder="Hotel name"
-                              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 sm:col-span-5"
-                            />
-                            <input
-                              type="text"
-                              value={h.location ?? ""}
-                              onChange={(e) =>
-                                updateDetail((d) => ({
-                                  ...d,
-                                  hotels: (d.hotels ?? []).map((item, i) =>
-                                    i === hIdx
-                                      ? { ...item, location: e.target.value }
-                                      : item
-                                  ),
-                                }))
-                              }
-                              placeholder="Location"
-                              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 sm:col-span-3"
-                            />
-                            <input
-                              type="number"
-                              min={1}
-                              max={7}
-                              value={h.star}
-                              onChange={(e) =>
-                                updateDetail((d) => ({
-                                  ...d,
-                                  hotels: (d.hotels ?? []).map((item, i) =>
-                                    i === hIdx
-                                      ? {
-                                          ...item,
-                                          star: Number(e.target.value) || 4,
-                                        }
-                                      : item
-                                  ),
-                                }))
-                              }
-                              placeholder="Stars"
-                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 sm:col-span-1"
-                            />
-                            <input
-                              type="number"
-                              min={1}
-                              max={30}
-                              value={h.nights}
-                              onChange={(e) =>
-                                updateDetail((d) => ({
-                                  ...d,
-                                  hotels: (d.hotels ?? []).map((item, i) =>
-                                    i === hIdx
-                                      ? {
-                                          ...item,
-                                          nights: Number(e.target.value) || 1,
-                                        }
-                                      : item
-                                  ),
-                                }))
-                              }
-                              placeholder="Nights"
-                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 sm:col-span-2"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateDetail((d) => ({
-                                  ...d,
-                                  hotels: (d.hotels ?? []).filter(
-                                    (_, i) => i !== hIdx
-                                  ),
-                                }))
-                              }
-                              className="justify-self-end text-rose-600 hover:text-rose-800 sm:col-span-1"
-                              aria-label="Remove hotel"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
+                            <div className="grid items-center gap-2 sm:grid-cols-12">
+                              <input
+                                type="text"
+                                value={h.name}
+                                onChange={(e) =>
+                                  updateDetail((d) => ({
+                                    ...d,
+                                    hotels: (d.hotels ?? []).map((item, i) =>
+                                      i === hIdx
+                                        ? { ...item, name: e.target.value }
+                                        : item
+                                    ),
+                                  }))
+                                }
+                                placeholder="Hotel name"
+                                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 sm:col-span-5"
+                              />
+                              <input
+                                type="text"
+                                value={h.location ?? ""}
+                                onChange={(e) =>
+                                  updateDetail((d) => ({
+                                    ...d,
+                                    hotels: (d.hotels ?? []).map((item, i) =>
+                                      i === hIdx
+                                        ? { ...item, location: e.target.value }
+                                        : item
+                                    ),
+                                  }))
+                                }
+                                placeholder="Location"
+                                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-900 sm:col-span-3"
+                              />
+                              <input
+                                type="number"
+                                min={1}
+                                max={7}
+                                value={h.star}
+                                onChange={(e) =>
+                                  updateDetail((d) => ({
+                                    ...d,
+                                    hotels: (d.hotels ?? []).map((item, i) =>
+                                      i === hIdx
+                                        ? {
+                                            ...item,
+                                            star: Number(e.target.value) || 4,
+                                          }
+                                        : item
+                                    ),
+                                  }))
+                                }
+                                placeholder="Stars"
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 sm:col-span-1"
+                              />
+                              <input
+                                type="number"
+                                min={1}
+                                max={30}
+                                value={h.nights}
+                                onChange={(e) =>
+                                  updateDetail((d) => ({
+                                    ...d,
+                                    hotels: (d.hotels ?? []).map((item, i) =>
+                                      i === hIdx
+                                        ? {
+                                            ...item,
+                                            nights: Number(e.target.value) || 1,
+                                          }
+                                        : item
+                                    ),
+                                  }))
+                                }
+                                placeholder="Nights"
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 sm:col-span-2"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateDetail((d) => ({
+                                    ...d,
+                                    hotels: (d.hotels ?? []).filter(
+                                      (_, i) => i !== hIdx
+                                    ),
+                                  }))
+                                }
+                                className="justify-self-end text-rose-600 hover:text-rose-800 sm:col-span-1"
+                                aria-label="Remove hotel"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+
+                            {/* Hotel Image Change / Upload */}
+                            <div className="flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-2">
+                              {h.image && (
+                                <div className="h-8 w-12 shrink-0 overflow-hidden rounded border border-slate-200 bg-white">
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={h.image}
+                                    alt={h.name}
+                                    className="h-full w-full object-cover"
+                                  />
+                                </div>
+                              )}
+                              <input
+                                type="text"
+                                value={h.image ?? ""}
+                                onChange={(e) =>
+                                  updateDetail((d) => ({
+                                    ...d,
+                                    hotels: (d.hotels ?? []).map((item, i) =>
+                                      i === hIdx
+                                        ? { ...item, image: e.target.value }
+                                        : item
+                                    ),
+                                  }))
+                                }
+                                placeholder="Hotel image URL"
+                                className="min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-800"
+                              />
+                              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1E3250] hover:border-[#B4833E]">
+                                {uploadingKey === `hotel-${hIdx}` ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Upload className="h-3 w-3" />
+                                )}
+                                <span>Upload</span>
+                                <input
+                                  type="file"
+                                  accept="image/jpeg,image/png,image/webp,image/avif"
+                                  onChange={(e) =>
+                                    handleHotelImageUpload(e, hIdx)
+                                  }
+                                  disabled={uploadingKey !== null}
+                                  className="hidden"
+                                />
+                              </label>
+                            </div>
                           </div>
                         )
                       )}

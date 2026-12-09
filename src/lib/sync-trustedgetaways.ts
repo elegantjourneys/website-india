@@ -162,6 +162,9 @@ function preserveAdminOverridesOnSync(
   if (prevDetail.showOnFront === true || prevDetail.showOnFront === false) {
     merged.showOnFront = prevDetail.showOnFront;
   }
+  if (prevDetail.heroImageLocked) {
+    merged.heroImageLocked = true;
+  }
   if (prevDetail.paymentCancellationLocked) {
     merged.paymentCancellationLocked = true;
     if (prevDetail.paymentCancellation !== undefined) {
@@ -361,6 +364,24 @@ function detectPackageChanges(
     detailStatus: detailChanged ? "updated" : "unchanged",
     changedFields,
   };
+}
+
+function extractRemoteHeroImageCandidate(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  remotePkg: any
+): string | null {
+  if (!remotePkg || typeof remotePkg !== "object") return null;
+  const candidate =
+    remotePkg.image_url ??
+    remotePkg.hero_image ??
+    remotePkg.cover_image ??
+    remotePkg.thumbnail_url ??
+    remotePkg.banner_image ??
+    remotePkg.photo_url ??
+    null;
+  return typeof candidate === "string" && candidate.trim()
+    ? candidate.trim()
+    : null;
 }
 
 async function resolveBrowserExecutable(): Promise<string> {
@@ -1914,10 +1935,14 @@ export async function syncTrustedGetaways(
         },
       });
 
+      const remotePkg = remoteById.get(parsed.externalId);
+      const effectiveSourceImgUrl =
+        card.imageUrl || extractRemoteHeroImageCandidate(remotePkg);
+
       let localHeroImage = parsed.destMeta.fallbackImage;
-      if (card.imageUrl) {
+      if (effectiveSourceImgUrl) {
         const dl = await downloadImageToPublic(
-          card.imageUrl,
+          effectiveSourceImgUrl,
           parsed.slug,
           imageCache
         );
@@ -1927,7 +1952,6 @@ export async function syncTrustedGetaways(
 
       // Build rich PackageDetailData from REST tables if available
       let detailData: PackageDetailData | null = null;
-      const remotePkg = remoteById.get(parsed.externalId);
 
       if (restBase && restApiKey && remotePkg) {
         const built = await buildPackageDetailData({
@@ -1972,7 +1996,7 @@ export async function syncTrustedGetaways(
         slug: parsed.slug,
         externalId: parsed.externalId,
         sourceUrl: parsed.sourceUrl,
-        sourceImageUrl: card.imageUrl,
+        sourceImageUrl: effectiveSourceImgUrl,
         lastSyncedAt: new Date(),
         title: parsed.title,
         subtitle: parsed.subtitle,
@@ -2043,15 +2067,25 @@ export async function syncTrustedGetaways(
           hasMultiplePlans: true,
           pricePerGuest: true,
           heroImage: true,
+          galleryImages: true,
           highlights: true,
           inclusions: true,
           detailData: true,
         },
       });
 
+      const prevDetailTyped = (existing?.detailData ?? null) as PackageDetailData | null;
+      if (existing && prevDetailTyped?.heroImageLocked) {
+        pkgPayload.heroImage = existing.heroImage;
+        pkgPayload.galleryImages =
+          existing.galleryImages.length > 0
+            ? existing.galleryImages
+            : [existing.heroImage];
+      }
+
       detailData = preserveAdminOverridesOnSync(
         detailData,
-        (existing?.detailData ?? null) as PackageDetailData | null
+        prevDetailTyped
       );
 
       const diff = detectPackageChanges(existing, {
@@ -2068,7 +2102,7 @@ export async function syncTrustedGetaways(
         badges: parsed.badges,
         hasMultiplePlans: parsed.hasMultiplePlans,
         pricePerGuest: parsed.pricePerGuest,
-        heroImage: localHeroImage,
+        heroImage: pkgPayload.heroImage,
         highlights: pkgPayload.highlights,
         inclusions: pkgPayload.inclusions,
         detailData,
@@ -2262,6 +2296,7 @@ export async function syncSinglePackage(
       durationDays: true,
       pricePerGuest: true,
       heroImage: true,
+      galleryImages: true,
       highlights: true,
       inclusions: true,
       detailData: true,
@@ -2419,12 +2454,17 @@ export async function syncSinglePackage(
     }
     const cabsByHub = buildCabHubMap(allCabPrices);
 
+    const prevDetailTyped = (pkg.detailData ?? null) as PackageDetailData | null;
+    const isHeroLocked = Boolean(prevDetailTyped?.heroImageLocked);
+    const effectiveSourceImgUrl =
+      pkg.sourceImageUrl || extractRemoteHeroImageCandidate(remotePkg);
+
     const imageCache = new Map<string, string>();
     let imagesDownloaded = 0;
     let localHeroImage = pkg.heroImage;
-    if (pkg.sourceImageUrl) {
+    if (!isHeroLocked && effectiveSourceImgUrl) {
       const dl = await downloadImageToPublic(
-        pkg.sourceImageUrl,
+        effectiveSourceImgUrl,
         pkg.slug,
         imageCache
       );
@@ -2505,6 +2545,9 @@ export async function syncSinglePackage(
         where: { id: pkg.id },
         data: {
           lastSyncedAt: new Date(),
+          ...(effectiveSourceImgUrl && effectiveSourceImgUrl !== pkg.sourceImageUrl
+            ? { sourceImageUrl: effectiveSourceImgUrl }
+            : {}),
           title: nextTitle,
           heroImage: localHeroImage,
           seatsLeft: nextSeatsLeft,
@@ -2619,4 +2662,197 @@ export async function syncSinglePackage(
     });
     throw error;
   }
+}
+
+export async function syncPackageImagesOnly(identifier: string): Promise<{
+  heroImage: string;
+  galleryImages: string[];
+  sourceImageUrl: string | null;
+  detailData: PackageDetailData | null;
+  downloadedCount: number;
+  message: string;
+}> {
+  const pkg = await prisma.package.findFirst({
+    where: {
+      OR: [{ id: identifier }, { slug: identifier }, { externalId: identifier }],
+    },
+    select: {
+      id: true,
+      slug: true,
+      externalId: true,
+      sourceUrl: true,
+      sourceImageUrl: true,
+      title: true,
+      heroImage: true,
+      galleryImages: true,
+      detailData: true,
+    },
+  });
+
+  if (!pkg) {
+    throw new Error("Package not found.");
+  }
+
+  const imageCache = new Map<string, string>();
+  let downloadedCount = 0;
+  let nextSourceImageUrl = pkg.sourceImageUrl;
+  let nextHeroImage = pkg.heroImage;
+  let syncedHeroOk = false;
+
+  if (nextSourceImageUrl) {
+    const dl = await downloadImageToPublic(
+      nextSourceImageUrl,
+      pkg.slug,
+      imageCache
+    );
+    if (dl.path) {
+      nextHeroImage = dl.path;
+      syncedHeroOk = true;
+      if (dl.newlyDownloaded) downloadedCount += 1;
+    }
+  }
+
+  if (!syncedHeroOk && pkg.externalId) {
+    const targetUrl =
+      pkg.sourceUrl ||
+      `${SOURCE_URL.replace(/\/$/, "")}/departure/${pkg.externalId}`;
+    const session = await captureSourceSession(SOURCE_URL, true).catch(() =>
+      captureSourceSession(targetUrl, false)
+    );
+    const matchedCard = session.cards.find(
+      (c) => c.externalId === pkg.externalId
+    );
+    let candidateUrl = matchedCard?.imageUrl ?? null;
+
+    if (!candidateUrl && session.restBase && session.restApiKey) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const rows = await fetchRestJson<any>(
+        session.restBase,
+        session.restApiKey,
+        `fixed_departures?select=*&id=eq.${pkg.externalId}&limit=1`
+      ).catch(() => []);
+      candidateUrl = extractRemoteHeroImageCandidate(rows[0]);
+    }
+
+    if (candidateUrl) {
+      const dl = await downloadImageToPublic(
+        candidateUrl,
+        pkg.slug,
+        imageCache
+      );
+      if (dl.path) {
+        nextSourceImageUrl = candidateUrl;
+        nextHeroImage = dl.path;
+        syncedHeroOk = true;
+        if (dl.newlyDownloaded) downloadedCount += 1;
+      }
+    }
+  }
+
+  const prevDetail = (pkg.detailData ?? null) as PackageDetailData | null;
+  const nextDetail: PackageDetailData | null = prevDetail
+    ? { ...prevDetail }
+    : null;
+
+  if (nextDetail) {
+    if (syncedHeroOk) {
+      delete nextDetail.heroImageLocked;
+    }
+
+    if (Array.isArray(nextDetail.hotels) && nextDetail.hotels.length > 0) {
+      nextDetail.hotels = await Promise.all(
+        nextDetail.hotels.map(async (h, idx) => {
+          if (h.image && /^https?:\/\//i.test(h.image)) {
+            const dl = await downloadImageToPublic(
+              h.image,
+              `${pkg.slug}-hotel-${idx + 1}`,
+              imageCache
+            );
+            if (dl.path) {
+              if (dl.newlyDownloaded) downloadedCount += 1;
+              return { ...h, image: dl.path };
+            }
+          }
+          return h;
+        })
+      );
+    }
+
+    if (Array.isArray(nextDetail.plans) && nextDetail.plans.length > 0) {
+      nextDetail.plans = await Promise.all(
+        nextDetail.plans.map(async (pl) => {
+          if (!Array.isArray(pl.hotels) || pl.hotels.length === 0) return pl;
+          const nextHotels = await Promise.all(
+            pl.hotels.map(async (h, idx) => {
+              if (h.image && /^https?:\/\//i.test(h.image)) {
+                const dl = await downloadImageToPublic(
+                  h.image,
+                  `${pkg.slug}-${pl.code}-hotel-${idx + 1}`,
+                  imageCache
+                );
+                if (dl.path) {
+                  if (dl.newlyDownloaded) downloadedCount += 1;
+                  return { ...h, image: dl.path };
+                }
+              }
+              return h;
+            })
+          );
+          return { ...pl, hotels: nextHotels };
+        })
+      );
+    }
+
+    if (nextDetail.expert?.image && /^https?:\/\//i.test(nextDetail.expert.image)) {
+      const dl = await downloadImageToPublic(
+        nextDetail.expert.image,
+        `${pkg.slug}-expert`,
+        imageCache
+      );
+      if (dl.path) {
+        if (dl.newlyDownloaded) downloadedCount += 1;
+        nextDetail.expert = { ...nextDetail.expert, image: dl.path };
+      }
+    }
+  }
+
+  if (!syncedHeroOk && downloadedCount === 0) {
+    throw new Error(
+      "No live source image URL found for this package. Please upload or paste a custom image URL instead."
+    );
+  }
+
+  const nextGallery = syncedHeroOk
+    ? Array.from(
+        new Set(
+          [
+            nextHeroImage,
+            ...(pkg.galleryImages ?? []).filter((g) => g && g !== pkg.heroImage),
+          ].filter(Boolean)
+        )
+      )
+    : pkg.galleryImages;
+
+  await prisma.package.update({
+    where: { id: pkg.id },
+    data: {
+      heroImage: nextHeroImage,
+      galleryImages: nextGallery,
+      ...(nextSourceImageUrl !== pkg.sourceImageUrl
+        ? { sourceImageUrl: nextSourceImageUrl }
+        : {}),
+      ...(nextDetail ? { detailData: nextDetail as unknown as object } : {}),
+    },
+  });
+
+  return {
+    heroImage: nextHeroImage,
+    galleryImages: nextGallery,
+    sourceImageUrl: nextSourceImageUrl,
+    detailData: nextDetail,
+    downloadedCount,
+    message: syncedHeroOk
+      ? `Synced cover image from live source (${downloadedCount} new file downloaded).`
+      : `Synced ${downloadedCount} hotel/expert image(s) from source.`,
+  };
 }

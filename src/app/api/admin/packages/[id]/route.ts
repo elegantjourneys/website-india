@@ -131,6 +131,9 @@ const updatePackageSchema = z.object({
   pricePerGuest: z.coerce.number().int().min(0).max(10000000).optional(),
   seatsLeft: z.coerce.number().int().min(0).max(2000).optional(),
   seatsTotal: z.coerce.number().int().min(1).max(2000).optional(),
+  heroImage: z.string().trim().min(1).max(2000).optional(),
+  galleryImages: cleanStringArraySchema.optional(),
+  heroImageLocked: z.boolean().nullable().optional(),
   highlights: cleanStringArraySchema.optional(),
   sightseeingList: cleanStringArraySchema.optional(),
   inclusions: cleanStringArraySchema.optional(),
@@ -341,8 +344,12 @@ export async function GET(
         seatsTotal: pkg.seatsTotal,
         durationDays: pkg.durationDays,
         heroImage: pkg.heroImage,
+        galleryImages: pkg.galleryImages ?? [],
+        sourceImageUrl: pkg.sourceImageUrl ?? null,
+        externalId: pkg.externalId ?? null,
         highlights: pkg.highlights,
         showOnFront: normalizedDetail.showOnFront ?? null,
+        heroImageLocked: Boolean(normalizedDetail.heroImageLocked),
         removedFromLive: Boolean(normalizedDetail.removedFromLive),
         removedFromLiveAt: normalizedDetail.removedFromLiveAt ?? null,
         detailData: normalizedDetail,
@@ -455,6 +462,13 @@ export async function PATCH(
       }
     } else if (input.applyPolicyToAll) {
       nextDetail.paymentCancellationLocked = true;
+    }
+    if (input.heroImageLocked !== undefined) {
+      if (input.heroImageLocked === true) {
+        nextDetail.heroImageLocked = true;
+      } else {
+        delete nextDetail.heroImageLocked;
+      }
     }
     if (input.hotels !== undefined) {
       nextDetail.hotels = input.hotels.map((h) => ({
@@ -577,6 +591,32 @@ export async function PATCH(
           : {}),
         ...(input.seatsTotal !== undefined
           ? { seatsTotal: input.seatsTotal }
+          : {}),
+        ...(input.heroImage !== undefined ? { heroImage: input.heroImage } : {}),
+        ...(input.galleryImages !== undefined
+          ? {
+              galleryImages: Array.from(
+                new Set(
+                  [
+                    input.heroImage ?? existing.heroImage,
+                    ...input.galleryImages,
+                  ].filter(Boolean)
+                )
+              ),
+            }
+          : input.heroImage !== undefined
+          ? {
+              galleryImages: Array.from(
+                new Set(
+                  [
+                    input.heroImage,
+                    ...(existing.galleryImages ?? []).filter(
+                      (g) => g && g !== existing.heroImage
+                    ),
+                  ].filter(Boolean)
+                )
+              ),
+            }
           : {}),
         ...(input.highlights !== undefined
           ? { highlights: input.highlights }

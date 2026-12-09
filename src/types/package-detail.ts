@@ -131,6 +131,7 @@ export interface PackageDetailData {
   showOnFront?: boolean | null;
   removedFromLive?: boolean | null;
   removedFromLiveAt?: string | null;
+  heroImageLocked?: boolean | null;
   paymentCancellationLocked?: boolean | null;
   fdCode?: string;
   heroTitle?: string;
