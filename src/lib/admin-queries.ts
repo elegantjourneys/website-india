@@ -2,6 +2,11 @@ import { prisma } from "@/lib/prisma";
 import { getSyncDashboardSnapshot } from "@/lib/sync-queries";
 import { calculateCommissionBreakdown } from "@/lib/commission";
 import { getCommissionRule } from "@/lib/commission-server";
+import { getFlashSaleRule } from "@/lib/flash-sale-server";
+import {
+  getSeatHoldReminderConfig,
+  getSeatHoldReminderLogs,
+} from "@/lib/seat-hold-reminder-server";
 import {
   resolvePackageFrontVisibility,
   type FrontVisibilityReason,
@@ -79,8 +84,28 @@ export interface AdminDestinationStat {
   slug: string;
   name: string;
   region: string;
+  tagline: string;
+  description: string;
+  heroImage: string;
+  bestSeason: string;
+  featured: boolean;
+  sortOrder: number;
   packageCount: number;
   startingPrice: number;
+}
+
+export interface AdminJournalArticleItem {
+  id: string;
+  slug: string;
+  title: string;
+  excerpt: string;
+  content: string;
+  category: string;
+  readTime: string;
+  coverImage: string;
+  authorName: string;
+  authorRole: string;
+  publishedAt: string;
 }
 
 export interface AdminSubscriberItem {
@@ -236,8 +261,11 @@ export async function getAdminDashboardData() {
     destinationsRows,
     subscribersRows,
     reviewsCount,
-    journalCount,
+    journalRows,
     commissionRule,
+    flashSale,
+    seatHoldReminderConfig,
+    seatHoldReminderLogs,
   ] = await Promise.all([
     safeAdminQuery(
       () => getSyncDashboardSnapshot(),
@@ -287,7 +315,7 @@ export async function getAdminDashboardData() {
     safeAdminQuery(
       () =>
         prisma.destination.findMany({
-          orderBy: { sortOrder: "asc" },
+          orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
           include: {
             packages: { select: { pricePerGuest: true } },
           },
@@ -302,8 +330,17 @@ export async function getAdminDashboardData() {
       []
     ),
     safeAdminQuery(() => prisma.review.count(), 0),
-    safeAdminQuery(() => prisma.journalArticle.count(), 0),
+    safeAdminQuery(
+      () =>
+        prisma.journalArticle.findMany({
+          orderBy: { publishedAt: "desc" },
+        }),
+      []
+    ),
     getCommissionRule(),
+    getFlashSaleRule(),
+    getSeatHoldReminderConfig(),
+    getSeatHoldReminderLogs(),
   ]);
 
   const snapshotById = new Map<string, unknown>();
@@ -428,19 +465,37 @@ export async function getAdminDashboardData() {
     };
   });
 
-  const destinations: AdminDestinationStat[] = destinationsRows
-    .map((d) => {
-      const prices = d.packages.map((p) => p.pricePerGuest);
-      return {
-        id: d.id,
-        slug: d.slug,
-        name: d.name,
-        region: d.region,
-        packageCount: d.packages.length,
-        startingPrice: prices.length > 0 ? Math.min(...prices) : 0,
-      };
-    })
-    .filter((d) => d.packageCount > 0);
+  const destinations: AdminDestinationStat[] = destinationsRows.map((d) => {
+    const prices = d.packages.map((p) => p.pricePerGuest);
+    return {
+      id: d.id,
+      slug: d.slug,
+      name: d.name,
+      region: d.region,
+      tagline: d.tagline,
+      description: d.description,
+      heroImage: d.heroImage,
+      bestSeason: d.bestSeason,
+      featured: d.featured,
+      sortOrder: d.sortOrder,
+      packageCount: d.packages.length,
+      startingPrice: prices.length > 0 ? Math.min(...prices) : 0,
+    };
+  });
+
+  const journalArticles: AdminJournalArticleItem[] = journalRows.map((a) => ({
+    id: a.id,
+    slug: a.slug,
+    title: a.title,
+    excerpt: a.excerpt,
+    content: a.content,
+    category: a.category,
+    readTime: a.readTime,
+    coverImage: a.coverImage,
+    authorName: a.authorName,
+    authorRole: a.authorRole,
+    publishedAt: a.publishedAt.toISOString(),
+  }));
 
   const subscribers: AdminSubscriberItem[] = subscribersRows.map((s) => ({
     id: s.id,
@@ -452,9 +507,13 @@ export async function getAdminDashboardData() {
     ...syncSnapshot,
     inquiries,
     destinations,
+    journalArticles,
     subscribers,
     reviewsCount,
-    journalCount,
+    journalCount: journalArticles.length,
     commissionRule,
+    flashSale,
+    seatHoldReminderConfig,
+    seatHoldReminderLogs,
   };
 }

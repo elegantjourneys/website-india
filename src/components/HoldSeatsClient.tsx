@@ -23,6 +23,11 @@ import {
 } from "lucide-react";
 import { EmailOtpField } from "@/components/EmailOtpField";
 import {
+  validateEmailAddress,
+  validateFullName,
+  validatePhoneNumber,
+} from "@/lib/form-validation";
+import {
   calculateBookingQuote,
   formatTravellerSummaryLine,
   TAX_APPLICABLE_NOTE,
@@ -131,6 +136,11 @@ export function HoldSeatsClient({
   const [fullName, setFullName] = useState("");
   const [mobile, setMobile] = useState("");
   const [email, setEmail] = useState("");
+  const [touched, setTouched] = useState<{
+    fullName?: boolean;
+    mobile?: boolean;
+    email?: boolean;
+  }>({});
   const [otpVerifiedToken, setOtpVerifiedToken] = useState<string | null>(null);
   const [upiRef, setUpiRef] = useState("");
   const [agreed, setAgreed] = useState(false);
@@ -164,6 +174,8 @@ export function HoldSeatsClient({
         childWobInput: isSoloPackage ? 0 : childWob,
         infantsInput: isSoloPackage ? 0 : infants,
         selectedAddonCodes: selectedAddons,
+        flashSale: activePkg.flashSale ?? null,
+        packageSlug: activePkg.slug,
       })
     : null;
 
@@ -203,24 +215,32 @@ export function HoldSeatsClient({
     }
   }
 
+  const nameError = touched.fullName ? validateFullName(fullName) : null;
+  const mobileError = touched.mobile ? validatePhoneNumber(mobile) : null;
+  const emailError = touched.email ? validateEmailAddress(email) : null;
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
+    setTouched({ fullName: true, mobile: true, email: true });
 
     if (!activePkg) {
       setErrorMsg("Please select a package.");
       return;
     }
-    if (!fullName.trim() || fullName.trim().length < 2) {
-      setErrorMsg("Please enter your full name.");
+    const nameErr = validateFullName(fullName);
+    if (nameErr) {
+      setErrorMsg(nameErr);
       return;
     }
-    if (!/^\d{10}$/.test(mobile.trim())) {
-      setErrorMsg("Please enter a valid 10-digit mobile number.");
+    const mobileErr = validatePhoneNumber(mobile);
+    if (mobileErr) {
+      setErrorMsg(mobileErr);
       return;
     }
-    if (!email.trim()) {
-      setErrorMsg("Please enter a valid email address.");
+    const emailErr = validateEmailAddress(email);
+    if (emailErr) {
+      setErrorMsg(emailErr);
       return;
     }
     if (!otpVerifiedToken) {
@@ -656,11 +676,25 @@ export function HoldSeatsClient({
                       id="hold-name"
                       type="text"
                       required
+                      minLength={2}
+                      maxLength={80}
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
+                      onBlur={() =>
+                        setTouched((prev) => ({ ...prev, fullName: true }))
+                      }
                       placeholder="e.g. Aarav Sharma"
-                      className="w-full rounded-xl border border-slate-200 bg-[#FAF9F6] px-4 py-3 text-sm text-[#1E3250] transition focus:border-[#B4833E] focus:bg-white focus:outline-none"
+                      className={`w-full rounded-xl border bg-[#FAF9F6] px-4 py-3 text-sm text-[#1E3250] transition focus:bg-white focus:outline-none ${
+                        nameError
+                          ? "border-rose-400 focus:border-rose-500"
+                          : "border-slate-200 focus:border-[#B4833E]"
+                      }`}
                     />
+                    {nameError && (
+                      <p className="mt-1 text-[11px] font-medium text-rose-600">
+                        {nameError}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label
@@ -673,12 +707,29 @@ export function HoldSeatsClient({
                     <input
                       id="hold-mobile"
                       type="tel"
+                      inputMode="numeric"
                       required
+                      minLength={10}
+                      maxLength={10}
                       value={mobile}
-                      onChange={(e) => setMobile(e.target.value)}
+                      onChange={(e) =>
+                        setMobile(e.target.value.replace(/\D/g, ""))
+                      }
+                      onBlur={() =>
+                        setTouched((prev) => ({ ...prev, mobile: true }))
+                      }
                       placeholder="e.g. 9876543210"
-                      className="w-full rounded-xl border border-slate-200 bg-[#FAF9F6] px-4 py-3 text-sm text-[#1E3250] transition focus:border-[#B4833E] focus:bg-white focus:outline-none"
+                      className={`w-full rounded-xl border bg-[#FAF9F6] px-4 py-3 text-sm text-[#1E3250] transition focus:bg-white focus:outline-none ${
+                        mobileError
+                          ? "border-rose-400 focus:border-rose-500"
+                          : "border-slate-200 focus:border-[#B4833E]"
+                      }`}
                     />
+                    {mobileError && (
+                      <p className="mt-1 text-[11px] font-medium text-rose-600">
+                        {mobileError}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -686,7 +737,12 @@ export function HoldSeatsClient({
                   <EmailOtpField
                     id="hold-email"
                     email={email}
-                    onEmailChange={setEmail}
+                    onEmailChange={(val) => {
+                      setEmail(val);
+                      if (touched.email) {
+                        setTouched((prev) => ({ ...prev, email: true }));
+                      }
+                    }}
                     fullName={fullName}
                     purpose="hold-seats"
                     verifiedToken={otpVerifiedToken}
@@ -694,6 +750,11 @@ export function HoldSeatsClient({
                     variant="gold"
                     helperText="Your 24-hour hold confirmation dossier is sent to this verified email."
                   />
+                  {emailError && (
+                    <p className="mt-1 text-[11px] font-medium text-rose-600">
+                      {emailError}
+                    </p>
+                  )}
                 </div>
               </div>
 

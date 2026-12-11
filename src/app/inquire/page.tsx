@@ -24,6 +24,8 @@ export default async function InquirePage({
     infants?: string;
     addons?: string;
     transfer?: string;
+    duration?: string;
+    notes?: string;
   }>;
 }) {
   const params = await searchParams;
@@ -73,6 +75,8 @@ export default async function InquirePage({
           initialInfants={parseNonNegInt(params.infants)}
           initialAddons={parsedAddons}
           initialTransfer={params.transfer}
+          initialDurationDays={parseNonNegInt(params.duration)}
+          initialNotes={params.notes}
         />
       </div>
     </div>

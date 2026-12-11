@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
+  ArrowRight,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -10,11 +13,18 @@ import {
   Search,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Users,
-  Wallet,
   X,
 } from "lucide-react";
 import type { DestinationDTO, PackageDTO } from "@/lib/queries";
+import type { FlashSaleDTO } from "@/lib/flash-sale";
+import {
+  buildInquireUrlFromAiQuery,
+  parseAiTravelQuery,
+  scorePackageForAiQuery,
+} from "@/lib/ai-search";
+import { FlashSaleBanner } from "@/components/FlashSaleBanner";
 import { HeroSliderBanner } from "@/components/HeroSliderBanner";
 import { JourneyCard } from "@/components/JourneyCard";
 
@@ -83,6 +93,14 @@ const CATEGORIES = [
   "Cultural Immersion",
 ];
 
+const AI_PLACEHOLDER_PROMPTS = [
+  "4 days family tour to Japan...",
+  "6 nights honeymoon in Bali with private villa...",
+  "5 days Vietnam tour ex Mumbai...",
+  "Solo adventure trip to Thailand...",
+  "Luxury Singapore family holiday under ₹80,000...",
+];
+
 const GUARANTEES = [
   {
     icon: ShieldCheck,
@@ -99,27 +117,25 @@ const GUARANTEES = [
     title: "Guaranteed Inventory",
     subtitle: "Confirmed Flights & Hotels",
   },
-  {
-    icon: Wallet,
-    title: "Flexible EMI Options",
-    subtitle: "Easy monthly payments available",
-  },
 ];
 
 export function TripFinderWorkbench({
   destinations,
   packages,
+  flashSale,
   initialDestSlug = "All",
   initialCity = "All",
 }: {
   destinations: DestinationDTO[];
   packages: PackageDTO[];
+  flashSale?: FlashSaleDTO | null;
   initialDestSlug?: string;
   initialCity?: string;
 }) {
   const finderRef = useRef<HTMLDivElement>(null);
   const resultsRef = useRef<HTMLDivElement>(null);
 
+  const router = useRouter();
   const [selectedDest, setSelectedDest] = useState(initialDestSlug);
   const [fromCity, setFromCity] = useState(() => {
     const matched = FROM_CITIES.find((c) => c.exCode === initialCity);
@@ -129,6 +145,41 @@ export function TripFinderWorkbench({
   const [travellers, setTravellers] = useState("2 travellers");
 
   const [searchQuery, setSearchQuery] = useState("");
+  const [aiPlaceholderText, setAiPlaceholderText] = useState("");
+
+  useEffect(() => {
+    let promptIdx = 0;
+    let charIdx = 0;
+    let deleting = false;
+    let timeoutId: ReturnType<typeof setTimeout>;
+
+    function tick() {
+      const currentPrompt = AI_PLACEHOLDER_PROMPTS[promptIdx];
+      if (!deleting) {
+        charIdx += 1;
+        setAiPlaceholderText(currentPrompt.slice(0, charIdx));
+        if (charIdx >= currentPrompt.length) {
+          deleting = true;
+          timeoutId = setTimeout(tick, 1800);
+          return;
+        }
+        timeoutId = setTimeout(tick, 55);
+      } else {
+        charIdx -= 1;
+        setAiPlaceholderText(currentPrompt.slice(0, Math.max(0, charIdx)));
+        if (charIdx <= 0) {
+          deleting = false;
+          promptIdx = (promptIdx + 1) % AI_PLACEHOLDER_PROMPTS.length;
+          timeoutId = setTimeout(tick, 350);
+          return;
+        }
+        timeoutId = setTimeout(tick, 28);
+      }
+    }
+
+    timeoutId = setTimeout(tick, 350);
+    return () => clearTimeout(timeoutId);
+  }, []);
   const [planTier, setPlanTier] = useState("All Plans");
   const [exCity, setExCity] = useState(initialCity);
   const [category, setCategory] = useState("All");
@@ -180,38 +231,48 @@ export function TripFinderWorkbench({
     }
   }, [initialDestSlug, initialCity]);
 
-  const filteredPackages = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const list = packages.filter((pkg) => {
-      if (selectedDest !== "All" && pkg.destination.slug !== selectedDest) {
-        return false;
-      }
-      if (
-        planTier !== "All Plans" &&
-        !pkg.hasMultiplePlans &&
-        (pkg.planTier ?? "Most Popular") !== planTier
-      ) {
-        return false;
-      }
-      if (exCity !== "All" && !(pkg.exCities ?? []).includes(exCity)) {
-        return false;
-      }
-      if (category !== "All" && pkg.category !== category) {
-        return false;
-      }
-      if (q) {
-        const matches =
-          pkg.title.toLowerCase().includes(q) ||
-          pkg.subtitle.toLowerCase().includes(q) ||
-          pkg.destination.name.toLowerCase().includes(q) ||
-          pkg.destination.region.toLowerCase().includes(q) ||
-          pkg.category.toLowerCase().includes(q) ||
-          (pkg.planTier ?? "").toLowerCase().includes(q);
-        if (!matches) return false;
-      }
-      return true;
-    });
+  const parsedAi = useMemo(() => parseAiTravelQuery(searchQuery), [searchQuery]);
 
+  const filteredPackages = useMemo(() => {
+    const q = searchQuery.trim();
+    const scoredList = packages
+      .filter((pkg) => {
+        if (selectedDest !== "All" && pkg.destination.slug !== selectedDest) {
+          return false;
+        }
+        if (
+          planTier !== "All Plans" &&
+          !pkg.hasMultiplePlans &&
+          (pkg.planTier ?? "Most Popular") !== planTier
+        ) {
+          return false;
+        }
+        if (exCity !== "All" && !(pkg.exCities ?? []).includes(exCity)) {
+          return false;
+        }
+        if (category !== "All" && pkg.category !== category) {
+          return false;
+        }
+        return true;
+      })
+      .map((pkg) => ({
+        pkg,
+        aiScore: q ? scorePackageForAiQuery(pkg, parsedAi) : 1,
+      }))
+      .filter((entry) => entry.aiScore > 0);
+
+    if (q) {
+      return scoredList
+        .sort((a, b) => {
+          if (b.aiScore !== a.aiScore) return b.aiScore - a.aiScore;
+          if (sortBy === "price-asc") return a.pkg.pricePerGuest - b.pkg.pricePerGuest;
+          if (sortBy === "days-desc") return b.pkg.durationDays - a.pkg.durationDays;
+          return b.pkg.rating - a.pkg.rating;
+        })
+        .map((entry) => entry.pkg);
+    }
+
+    const list = scoredList.map((entry) => entry.pkg);
     if (sortBy === "price-asc") {
       return [...list].sort((a, b) => a.pricePerGuest - b.pricePerGuest);
     }
@@ -219,7 +280,25 @@ export function TripFinderWorkbench({
       return [...list].sort((a, b) => b.durationDays - a.durationDays);
     }
     return [...list].sort((a, b) => b.rating - a.rating);
-  }, [packages, selectedDest, planTier, exCity, category, searchQuery, sortBy]);
+  }, [packages, selectedDest, planTier, exCity, category, searchQuery, parsedAi, sortBy]);
+
+  const inquireRedirectUrl = useMemo(
+    () => buildInquireUrlFromAiQuery(searchQuery, parsedAi, destinations),
+    [searchQuery, parsedAi, destinations]
+  );
+
+  function handleAiSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!searchQuery.trim()) {
+      resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    if (filteredPackages.length === 0) {
+      router.push(inquireRedirectUrl);
+      return;
+    }
+    resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   const hasActiveFilters =
     selectedDest !== "All" ||
@@ -297,9 +376,9 @@ export function TripFinderWorkbench({
         </div>
       </div>
 
-      {/* 2. 4-Column Trust & Guarantee Strip */}
+      {/* 2. 3-Column Trust & Guarantee Strip */}
       <div className="border-b border-slate-200 bg-white text-slate-800">
-        <div className="mx-auto grid max-w-7xl divide-y divide-slate-100 px-4 sm:grid-cols-2 sm:divide-x sm:divide-y-0 sm:px-6 lg:grid-cols-4 lg:px-8">
+        <div className="mx-auto grid max-w-7xl divide-y divide-slate-100 px-4 sm:grid-cols-3 sm:divide-x sm:divide-y-0 sm:px-6 lg:grid-cols-3 lg:px-8">
           {GUARANTEES.map((item) => {
             const Icon = item.icon;
             return (
@@ -323,6 +402,19 @@ export function TripFinderWorkbench({
           })}
         </div>
       </div>
+
+      {/* 2b. Animated Flash Sale Banner (when active or upcoming teaser) */}
+      {flashSale && (
+        <FlashSaleBanner
+          flashSale={flashSale}
+          onExploreClick={() =>
+            resultsRef.current?.scrollIntoView({
+              behavior: "smooth",
+              block: "start",
+            })
+          }
+        />
+      )}
 
       {/* 3. Main Trip Finder Card */}
       <div ref={finderRef} className="mx-auto max-w-7xl px-4 pt-8 sm:px-6 lg:px-8">
@@ -438,19 +530,145 @@ export function TripFinderWorkbench({
           </div>
         </form>
 
-        {/* 4. Search Input + Multi-Row Pill Filter Matrix */}
+        {/* 4. AI Search Input + Multi-Row Pill Filter Matrix */}
         <div ref={resultsRef} className="mt-8 space-y-4">
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-3.5 left-4 h-4 w-4 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search packages, destinations, hotels, activities..."
-              aria-label="Search packages, destinations, hotels, activities"
-              className="w-full rounded-xl border border-slate-200 bg-white py-3 pr-4 pl-11 text-sm text-slate-900 shadow-xs placeholder:text-slate-400 focus:border-[#1E3250] focus:outline-none"
-            />
-          </div>
+          <form
+            onSubmit={handleAiSearchSubmit}
+            className="group relative overflow-hidden rounded-2xl border-2 border-[#E4D8C1] bg-white p-3 shadow-[0_14px_36px_-14px_rgba(30,50,80,0.18)] transition duration-200 focus-within:border-[#B4833E] focus-within:ring-4 focus-within:ring-[#E2B96F]/20 sm:p-4"
+          >
+            {/* Subtle Header Row */}
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-gradient-to-r from-[#1E3250] to-[#2B4973] px-2.5 py-0.5 text-[10px] font-bold tracking-[0.16em] text-[#FDE68A] uppercase">
+                  <Sparkles className="h-3 w-3" />
+                  AI Trip Search
+                </span>
+                <span className="text-xs text-slate-500">
+                  Type days, destination, style, city, or budget
+                </span>
+              </div>
+              {searchQuery.trim() && (
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                    filteredPackages.length > 0
+                      ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                      : "bg-amber-50 text-amber-800 ring-1 ring-amber-200"
+                  }`}
+                >
+                  {filteredPackages.length > 0
+                    ? `${filteredPackages.length} matching ${
+                        filteredPackages.length === 1 ? "package" : "packages"
+                      }`
+                    : "Custom itinerary ready"}
+                </span>
+              )}
+            </div>
+
+            {/* Main Search Row */}
+            <div className="relative flex items-center gap-2 rounded-xl border border-slate-200/90 bg-[#F8FAFC] px-2.5 py-1.5 transition focus-within:border-[#B4833E]/70 focus-within:bg-white">
+              <Search className="ml-1 h-4 w-4 shrink-0 text-[#8F6327]" />
+
+              <div className="relative min-w-0 flex-1">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  aria-label="AI Trip Search"
+                  className="relative z-10 w-full bg-transparent py-2 pr-4 pl-1 text-sm font-medium text-slate-900 focus:outline-none sm:text-[15px]"
+                />
+                {!searchQuery && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 left-1 flex items-center text-sm text-slate-400 sm:text-[15px]"
+                  >
+                    <span className="truncate">
+                      <span className="font-medium text-slate-500">Try:</span>{" "}
+                      <span className="text-slate-600">
+                        {aiPlaceholderText || "4 days family tour to Japan..."}
+                      </span>
+                    </span>
+                    <span className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-[#B4833E]" />
+                  </div>
+                )}
+              </div>
+
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear search"
+                  className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-200/60 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+
+              <button
+                type="submit"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#1E3250] to-[#2B4870] px-4 py-2.5 text-xs font-semibold tracking-wider text-white uppercase shadow-xs transition hover:brightness-110"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#E2B96F]" />
+                <span className="hidden sm:inline">
+                  {searchQuery.trim() && filteredPackages.length === 0
+                    ? "Inquire Custom Trip"
+                    : "Search"}
+                </span>
+                <ArrowRight className="h-3.5 w-3.5 sm:hidden" />
+              </button>
+            </div>
+
+            {/* Bottom Chips: Quick Try Prompts (when empty) OR AI Understood Chips (when typing) */}
+            {!searchQuery.trim() ? (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 px-1 text-[11px]">
+                <span className="font-semibold text-slate-500">
+                  Try asking:
+                </span>
+                {[
+                  "4 days family tour to Japan",
+                  "6 nights honeymoon in Bali",
+                  "5 days Vietnam ex Mumbai",
+                  "Solo trip to Thailand",
+                ].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => setSearchQuery(sample)}
+                    className="rounded-full border border-[#E7DEC9] bg-[#FAF6EE] px-2.5 py-1 font-medium text-[#1E3250] transition hover:border-[#B4833E] hover:bg-[#F5EBD7]"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              parsedAi.chips.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-[#8F6327]">
+                      AI understood:
+                    </span>
+                    {parsedAi.chips.map((c) => (
+                      <span
+                        key={`${c.label}-${c.value}`}
+                        className="inline-flex items-center gap-1 rounded-full border border-[#E7DEC9] bg-[#FAF6EE] px-2.5 py-0.5 font-medium text-[#1E3250]"
+                      >
+                        <span className="text-slate-500">{c.label}:</span>
+                        <span className="font-semibold">{c.value}</span>
+                      </span>
+                    ))}
+                  </div>
+                  {filteredPackages.length === 0 && (
+                    <Link
+                      href={inquireRedirectUrl}
+                      className="inline-flex items-center gap-1 font-semibold text-rose-600 hover:text-rose-700"
+                    >
+                      No match — Open Inquiry Form
+                      <ArrowRight className="h-3 w-3" />
+                    </Link>
+                  )}
+                </div>
+              )
+            )}
+          </form>
 
           <div className="space-y-3 pt-1">
             {/* Row 1: Curated Plan Tier */}
@@ -607,21 +825,37 @@ export function TripFinderWorkbench({
         </div>
 
         {filteredPackages.length === 0 ? (
-          <div className="mt-6 rounded-2xl border border-slate-200 bg-white p-12 text-center">
-            <h3 className="font-editorial text-2xl font-semibold text-slate-900">
-              No published departures match those exact filters
+          <div className="mt-6 rounded-2xl border border-[#E7DEC9] bg-gradient-to-br from-white via-[#FFFDF9] to-[#FAF6EE] p-10 text-center shadow-xs sm:p-12">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#1E3250] text-[#E2B96F] shadow-sm">
+              <Sparkles className="h-5 w-5" />
+            </div>
+            <h3 className="font-editorial mt-4 text-2xl font-semibold text-slate-900">
+              {searchQuery.trim()
+                ? `No ready package found for "${searchQuery.trim()}"`
+                : "No published departures match those exact filters"}
             </h3>
-            <p className="mx-auto mt-2 max-w-md text-sm text-slate-600">
-              Reset your filter selections or request a custom itinerary with
-              our concierge team.
+            <p className="mx-auto mt-2 max-w-lg text-sm text-slate-600">
+              {searchQuery.trim()
+                ? "Our concierge team can tailor a bespoke itinerary with flights, hotels, and sightseeing matching your exact dates and group."
+                : "Reset your filter selections or request a custom itinerary with our concierge team."}
             </p>
-            <button
-              type="button"
-              onClick={clearAll}
-              className="mt-5 rounded-full bg-[#1E3250] px-6 py-2.5 text-xs font-semibold tracking-wider text-white uppercase hover:bg-[#15243B]"
-            >
-              Reset All Filters
-            </button>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <Link
+                href={inquireRedirectUrl}
+                className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#1E3250] to-[#29436B] px-6 py-2.5 text-xs font-semibold tracking-wider text-white uppercase shadow-sm transition hover:brightness-110"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#E2B96F]" />
+                <span>Request Custom Trip in Inquiry Form</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+              <button
+                type="button"
+                onClick={clearAll}
+                className="rounded-full border border-slate-300 bg-white px-6 py-2.5 text-xs font-semibold tracking-wider text-slate-700 uppercase transition hover:border-[#1E3250] hover:text-[#1E3250]"
+              >
+                Reset All Filters
+              </button>
+            </div>
           </div>
         ) : (
           <div className="mt-6 grid gap-8 md:grid-cols-2 lg:grid-cols-3">

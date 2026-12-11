@@ -3,11 +3,12 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   BarChart3,
+  Bell,
   Building2,
   CalendarCheck,
   CheckCircle2,
@@ -22,6 +23,8 @@ import {
   IndianRupee,
   Layers,
   LayoutDashboard,
+  LayoutGrid,
+  List as ListIcon,
   Loader2,
   Lock,
   LogOut,
@@ -36,21 +39,36 @@ import {
   RefreshCw,
   Save,
   Search,
+  Send,
   ShieldCheck,
   Sliders,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   X,
   XCircle,
+  Zap,
 } from "lucide-react";
 import type {
   AdminDestinationStat,
   AdminInquiryItem,
+  AdminJournalArticleItem,
   AdminSubscriberItem,
 } from "@/lib/admin-queries";
 import type { PackageSyncSummary, SyncLogItem } from "@/lib/sync-queries";
+import { AdminDestinationModal } from "@/components/AdminDestinationModal";
+import { AdminJournalModal } from "@/components/AdminJournalModal";
 import { AdminPackageEditorModal } from "@/components/AdminPackageEditorModal";
+import { RichTextEditor } from "@/components/RichTextEditor";
+import { stripHtmlTags } from "@/lib/rich-text";
+import {
+  computeSeatHoldExpiry,
+  REMINDER_HOUR_OPTIONS,
+  REMINDER_PLACEHOLDERS,
+  type SeatHoldReminderConfigDTO,
+  type SeatHoldReminderLogDTO,
+} from "@/lib/seat-hold-reminder";
 import { AdminInquiryDetailModal } from "@/components/AdminInquiryDetailModal";
 import {
   calculateCommissionBreakdown,
@@ -59,13 +77,26 @@ import {
   type CommissionMode,
   type CommissionRuleDTO,
 } from "@/lib/commission";
+import {
+  applyFlashSaleDiscount,
+  DEFAULT_FLASH_SALE,
+  evaluateFlashSaleStatus,
+  formatCountdownParts,
+  type FlashSaleDiscountType,
+  type FlashSaleDTO,
+  type FlashSaleScheduleMode,
+  type FlashSaleTargetScope,
+} from "@/lib/flash-sale";
 
 type AdminTab =
   | "overview"
   | "inquiries"
   | "packages"
   | "commission"
+  | "flash-sale"
   | "sync"
+  | "destinations"
+  | "journal"
   | "audience";
 
 function formatDuration(startedAt: string, finishedAt: string | null): string {
@@ -99,21 +130,29 @@ export function AdminDashboardClient({
   initialPackages,
   initialLogs,
   initialInquiries,
-  destinations,
+  destinations: initialDestinations,
+  initialJournalArticles,
   subscribers,
   reviewsCount,
   journalCount,
   initialCommissionRule,
+  initialFlashSale,
+  initialSeatHoldReminderConfig,
+  initialSeatHoldReminderLogs,
 }: {
   adminEmail: string;
   initialPackages: PackageSyncSummary[];
   initialLogs: SyncLogItem[];
   initialInquiries: AdminInquiryItem[];
   destinations: AdminDestinationStat[];
+  initialJournalArticles: AdminJournalArticleItem[];
   subscribers: AdminSubscriberItem[];
   reviewsCount: number;
   journalCount: number;
   initialCommissionRule: CommissionRuleDTO;
+  initialFlashSale: FlashSaleDTO;
+  initialSeatHoldReminderConfig: SeatHoldReminderConfigDTO;
+  initialSeatHoldReminderLogs: SeatHoldReminderLogDTO[];
 }) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<AdminTab>("overview");
@@ -122,10 +161,51 @@ export function AdminDashboardClient({
   const [packages, setPackages] = useState(initialPackages);
   const [logs, setLogs] = useState(initialLogs);
   const [inquiries, setInquiries] = useState(initialInquiries);
+  const [destinations, setDestinations] = useState<AdminDestinationStat[]>(
+    initialDestinations
+  );
+  const [journalArticles, setJournalArticles] = useState<
+    AdminJournalArticleItem[]
+  >(initialJournalArticles);
+  const [editingDestination, setEditingDestination] = useState<
+    AdminDestinationStat | "NEW" | null
+  >(null);
+  const [deletingDestinationId, setDeletingDestinationId] = useState<
+    string | null
+  >(null);
+  const [editingJournal, setEditingJournal] = useState<
+    AdminJournalArticleItem | "NEW" | null
+  >(null);
+  const [deletingJournalId, setDeletingJournalId] = useState<string | null>(
+    null
+  );
+  const [reminderConfig, setReminderConfig] =
+    useState<SeatHoldReminderConfigDTO>(initialSeatHoldReminderConfig);
+  const [reminderLogs, setReminderLogs] = useState<SeatHoldReminderLogDTO[]>(
+    initialSeatHoldReminderLogs
+  );
+  const [showReminderPanel, setShowReminderPanel] = useState(false);
+  const [savingReminderConfig, setSavingReminderConfig] = useState(false);
+  const [sendingReminderId, setSendingReminderId] = useState<string | null>(
+    null
+  );
+  const [runningAutoReminders, setRunningAutoReminders] = useState(false);
+  const [customReminderHourInput, setCustomReminderHourInput] = useState("");
+  const [reminderNowMs] = useState<number>(() => Date.now());
   const [commissionRule, setCommissionRule] = useState<CommissionRuleDTO>(
     initialCommissionRule
   );
   const [savingCommission, setSavingCommission] = useState(false);
+  const [flashSale, setFlashSale] = useState<FlashSaleDTO>(initialFlashSale);
+  const [savingFlashSale, setSavingFlashSale] = useState(false);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
+  const [flashNowMs, setFlashNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (activeTab !== "flash-sale") return;
+    const timer = window.setInterval(() => setFlashNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeTab]);
 
   const [syncingTarget, setSyncingTarget] = useState<string | null>(null);
   const [updatingInquiryId, setUpdatingInquiryId] = useState<string | null>(
@@ -138,6 +218,7 @@ export function AdminDashboardClient({
   const [frontFilter, setFrontFilter] = useState<
     "ALL" | "SHOWN" | "HIDDEN" | "REMOVED"
   >("ALL");
+  const [pkgViewMode, setPkgViewMode] = useState<"list" | "grid">("list");
   const [editingPackageId, setEditingPackageId] = useState<string | null>(null);
   const [editorInitialTab, setEditorInitialTab] = useState<"overview" | "policy">(
     "overview"
@@ -394,6 +475,261 @@ export function AdminDashboardClient({
     }
   }
 
+  async function handleSaveFlashSale(nextRule?: FlashSaleDTO) {
+    const payload = nextRule ?? flashSale;
+    setSavingFlashSale(true);
+    setToast(null);
+    try {
+      const res = await fetch("/api/admin/flash-sale", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        flashSale?: FlashSaleDTO;
+        error?: string;
+      };
+      if (!res.ok || !data.flashSale) {
+        setToast({
+          type: "error",
+          text: data.error ?? `Failed to save Flash Sale (HTTP ${res.status}).`,
+        });
+        return;
+      }
+      setFlashSale(data.flashSale);
+      setToast({
+        type: "success",
+        text: data.flashSale.enabled
+          ? "Flash Sale configuration saved & published."
+          : "Flash Sale saved (Currently Paused).",
+      });
+      router.refresh();
+    } catch (err) {
+      setToast({
+        type: "error",
+        text:
+          err instanceof Error
+            ? `Network error saving Flash Sale: ${err.message}`
+            : "Network error saving Flash Sale.",
+      });
+    } finally {
+      setSavingFlashSale(false);
+    }
+  }
+
+  async function handleUploadFlashBanner(file: File) {
+    setUploadingBanner(true);
+    setToast(null);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch("/api/admin/upload", {
+        method: "POST",
+        body: formData,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        url?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.url) {
+        setToast({
+          type: "error",
+          text: data.error ?? "Failed to upload banner image.",
+        });
+        return;
+      }
+      setFlashSale((prev) => ({ ...prev, bannerImage: data.url! }));
+      setToast({
+        type: "success",
+        text: "Flash Sale banner uploaded! Click 'Save Flash Sale' to publish.",
+      });
+    } catch (err) {
+      setToast({
+        type: "error",
+        text:
+          err instanceof Error
+            ? `Banner upload failed: ${err.message}`
+            : "Banner upload failed.",
+      });
+    } finally {
+      setUploadingBanner(false);
+    }
+  }
+
+  async function handleDeleteDestination(dest: AdminDestinationStat) {
+    if (
+      !window.confirm(
+        `Delete destination "${dest.name}"? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setDeletingDestinationId(dest.id);
+    setToast(null);
+    try {
+      const res = await fetch(`/api/admin/destinations/${dest.id}`, {
+        method: "DELETE",
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setToast({
+          type: "error",
+          text: data.error ?? "Failed to delete destination.",
+        });
+        return;
+      }
+      setDestinations((prev) => prev.filter((item) => item.id !== dest.id));
+      setToast({
+        type: "success",
+        text: `Destination "${dest.name}" deleted.`,
+      });
+      router.refresh();
+    } finally {
+      setDeletingDestinationId(null);
+    }
+  }
+
+  async function handleDeleteJournal(article: AdminJournalArticleItem) {
+    if (
+      !window.confirm(
+        `Delete journal article "${article.title}"? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setDeletingJournalId(article.id);
+    setToast(null);
+    try {
+      const res = await fetch(`/api/admin/journal/${article.id}`, {
+        method: "DELETE",
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setToast({
+          type: "error",
+          text: data.error ?? "Failed to delete journal article.",
+        });
+        return;
+      }
+      setJournalArticles((prev) =>
+        prev.filter((item) => item.id !== article.id)
+      );
+      setToast({
+        type: "success",
+        text: `Journal article "${article.title}" deleted.`,
+      });
+      router.refresh();
+    } finally {
+      setDeletingJournalId(null);
+    }
+  }
+
+  async function handleSaveReminderConfig(
+    nextConfig?: SeatHoldReminderConfigDTO
+  ) {
+    const payload = nextConfig ?? reminderConfig;
+    setSavingReminderConfig(true);
+    setToast(null);
+    try {
+      const res = await fetch("/api/admin/seat-hold-reminders", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        config?: SeatHoldReminderConfigDTO;
+        error?: string;
+      };
+      if (!res.ok || !data.config) {
+        setToast({
+          type: "error",
+          text: data.error ?? "Failed to save reminder settings.",
+        });
+        return;
+      }
+      setReminderConfig(data.config);
+      setToast({
+        type: "success",
+        text: data.config.autoEnabled
+          ? `Reminder mail saved & Auto-Send enabled (${data.config.triggerHoursBefore
+              .map((h) => `${h}h`)
+              .join(", ")} before expiry).`
+          : "Reminder mail template saved (Auto-Send paused).",
+      });
+    } finally {
+      setSavingReminderConfig(false);
+    }
+  }
+
+  async function handleSendManualReminder(inq: AdminInquiryItem) {
+    setSendingReminderId(inq.id);
+    setToast(null);
+    try {
+      const res = await fetch("/api/admin/seat-hold-reminders/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inquiryId: inq.id }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        log?: SeatHoldReminderLogDTO;
+        error?: string;
+      };
+      if (!res.ok || !data.log) {
+        setToast({
+          type: "error",
+          text: data.error ?? "Failed to send reminder email.",
+        });
+        return;
+      }
+      setReminderLogs((prev) => [data.log!, ...prev]);
+      setToast({
+        type: "success",
+        text: `24h Seat Hold reminder sent to ${inq.email} (${inq.referenceCode}).`,
+      });
+    } finally {
+      setSendingReminderId(null);
+    }
+  }
+
+  async function handleRunAutoReminders() {
+    setRunningAutoReminders(true);
+    setToast(null);
+    try {
+      const res = await fetch("/api/admin/seat-hold-reminders/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ runAuto: true }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        checked?: number;
+        sent?: number;
+        skippedReason?: string;
+        logs?: SeatHoldReminderLogDTO[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setToast({
+          type: "error",
+          text: data.error ?? "Failed to run auto-reminder check.",
+        });
+        return;
+      }
+      if (data.logs && data.logs.length > 0) {
+        setReminderLogs((prev) => [...data.logs!, ...prev]);
+      }
+      setToast({
+        type: "success",
+        text: data.skippedReason
+          ? data.skippedReason
+          : `Checked ${data.checked ?? 0} active 24h seat hold(s) · Sent ${data.sent ?? 0} reminder email(s).`,
+      });
+    } finally {
+      setRunningAutoReminders(false);
+    }
+  }
+
   const totalOpenDates = packages.reduce((s, p) => s + p.openDatesCount, 0);
   const multiPlanCount = packages.filter((p) => p.plansCount > 1).length;
   const seatHoldCount = inquiries.filter((i) =>
@@ -464,6 +800,16 @@ export function AdminDashboardClient({
           badgeTone: commissionRule.enabled ? "emerald" : "neutral",
         },
         {
+          key: "flash-sale",
+          label: "Flash Sale",
+          hint: "Timed discounts & banner",
+          icon: Zap,
+          iconBox: "bg-rose-500/15 text-rose-300",
+          activeIconBox: "bg-rose-500 text-white",
+          badge: flashSale.enabled ? "Active" : "Off",
+          badgeTone: flashSale.enabled ? "rose" : "neutral",
+        },
+        {
           key: "sync",
           label: "Sync History",
           hint: "Catalog refresh logs",
@@ -472,14 +818,37 @@ export function AdminDashboardClient({
           activeIconBox: "bg-violet-500 text-white",
           badge: logs.length,
         },
+      ],
+    },
+    {
+      groupLabel: "Content & Audience",
+      items: [
         {
-          key: "audience",
-          label: "Destinations & Content",
-          hint: "Regions & subscribers",
+          key: "destinations",
+          label: "Destinations Manager",
+          hint: "Edit /destinations page",
           icon: Globe2,
           iconBox: "bg-teal-500/15 text-teal-300",
           activeIconBox: "bg-teal-500 text-white",
           badge: destinations.length,
+        },
+        {
+          key: "journal",
+          label: "Travel Journal",
+          hint: "Edit /journal articles",
+          icon: FileText,
+          iconBox: "bg-amber-500/15 text-amber-300",
+          activeIconBox: "bg-amber-500 text-white",
+          badge: journalArticles.length,
+        },
+        {
+          key: "audience",
+          label: "Subscribers",
+          hint: "Newsletter & reviews",
+          icon: Mail,
+          iconBox: "bg-sky-500/15 text-sky-300",
+          activeIconBox: "bg-sky-500 text-white",
+          badge: subscribers.length,
         },
       ],
     },
@@ -732,6 +1101,50 @@ export function AdminDashboardClient({
           <div className="flex items-center gap-2.5">
             <button
               type="button"
+              onClick={() => setActiveTab("sync")}
+              title="View full sync history"
+              className="hidden items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-left text-[11px] transition hover:border-blue-300 hover:bg-blue-50/50 md:inline-flex"
+            >
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  logs[0]?.status === "SUCCESS"
+                    ? "bg-emerald-500"
+                    : logs[0]?.status === "FAILED"
+                    ? "bg-rose-500"
+                    : logs[0]
+                    ? "animate-pulse bg-amber-500"
+                    : "bg-slate-400"
+                }`}
+              />
+              <div className="leading-tight">
+                <span className="block font-semibold text-slate-800">
+                  {logs[0]
+                    ? `Last Sync: ${formatAdminDateTime(logs[0].startedAt)}`
+                    : "Last Sync: Not run yet"}
+                </span>
+                {logs[0] && (
+                  <span className="block text-[10px] text-slate-500">
+                    {logs[0].syncScope === "ALL"
+                      ? "Full Catalog"
+                      : logs[0].packageTitle || logs[0].packageSlug || "Package"}{" "}
+                    · {logs[0].packagesSynced}/{logs[0].packagesFound} synced ·{" "}
+                    <span
+                      className={
+                        logs[0].status === "SUCCESS"
+                          ? "font-semibold text-emerald-700"
+                          : logs[0].status === "FAILED"
+                          ? "font-semibold text-rose-600"
+                          : "font-semibold text-amber-700"
+                      }
+                    >
+                      {logs[0].status}
+                    </span>
+                  </span>
+                )}
+              </div>
+            </button>
+            <button
+              type="button"
               onClick={() => handleTriggerSync()}
               disabled={syncingTarget !== null}
               className="inline-flex items-center gap-2 rounded-full bg-[#0B1120] px-4 py-2 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:opacity-60"
@@ -845,6 +1258,8 @@ export function AdminDashboardClient({
                     label: "Synced Packages",
                     value: packages.length,
                     sub: `${multiPlanCount} multi-plan departures`,
+                    targetTab: "packages" as AdminTab,
+                    actionLabel: "Open Packages & Plans",
                     icon: PackageIcon,
                     cardClass:
                       "border-blue-200/80 bg-gradient-to-br from-blue-50 via-sky-50/70 to-indigo-100/70 text-slate-900",
@@ -856,6 +1271,8 @@ export function AdminDashboardClient({
                     label: "Seat Holds & Inquiries",
                     value: inquiries.length,
                     sub: `${seatHoldCount} 24h holds · ${newLeadCount} new`,
+                    targetTab: "inquiries" as AdminTab,
+                    actionLabel: "Open Seat Holds & Leads",
                     icon: CalendarCheck,
                     cardClass:
                       "border-slate-800 bg-gradient-to-br from-[#0F172A] via-[#132238] to-[#0E2F3D] text-white",
@@ -869,6 +1286,8 @@ export function AdminDashboardClient({
                     sub: logs[0]
                       ? `Last: ${formatAdminDate(logs[0].startedAt)}`
                       : "No runs yet",
+                    targetTab: "sync" as AdminTab,
+                    actionLabel: "Open Sync History",
                     icon: Activity,
                     cardClass:
                       "border-indigo-200/80 bg-gradient-to-br from-indigo-50 via-violet-50/60 to-purple-100/60 text-slate-900",
@@ -880,6 +1299,8 @@ export function AdminDashboardClient({
                     label: "Audience & Content",
                     value: subscribers.length,
                     sub: `${reviewsCount} reviews · ${journalCount} stories`,
+                    targetTab: "audience" as AdminTab,
+                    actionLabel: "Open Destinations & Content",
                     icon: Users,
                     cardClass:
                       "border-amber-200/80 bg-gradient-to-br from-amber-50 via-orange-50/60 to-yellow-100/60 text-slate-900",
@@ -890,9 +1311,11 @@ export function AdminDashboardClient({
                 ].map((kpi) => {
                   const Icon = kpi.icon;
                   return (
-                    <div
+                    <button
                       key={kpi.label}
-                      className={`rounded-2xl border p-5 shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${kpi.cardClass}`}
+                      type="button"
+                      onClick={() => setActiveTab(kpi.targetTab)}
+                      className={`group rounded-2xl border p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${kpi.cardClass}`}
                     >
                       <div className="flex items-center justify-between">
                         <span className={`text-xs font-semibold ${kpi.labelClass}`}>
@@ -907,8 +1330,15 @@ export function AdminDashboardClient({
                       <p className="font-editorial mt-2 text-4xl font-semibold">
                         {kpi.value}
                       </p>
-                      <p className={`mt-1 text-xs ${kpi.subClass}`}>{kpi.sub}</p>
-                    </div>
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <p className={`text-xs ${kpi.subClass}`}>{kpi.sub}</p>
+                        <span
+                          className={`inline-flex items-center gap-0.5 text-[11px] font-semibold opacity-75 transition group-hover:translate-x-0.5 group-hover:opacity-100 ${kpi.labelClass}`}
+                        >
+                          View →
+                        </span>
+                      </div>
+                    </button>
                   );
                 })}
               </div>
@@ -1111,6 +1541,278 @@ export function AdminDashboardClient({
                     ))}
                   </div>
                 </div>
+
+                {/* 24h Seat Hold Reminder Auto-Schedule & Mail Editor */}
+                <div className="mt-4 rounded-2xl border border-amber-200/80 bg-gradient-to-r from-[#FFFDF9] via-white to-amber-50/40 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-900">
+                        <Bell className="h-3.5 w-3.5 text-amber-700" />
+                        24h Seat Hold Reminder Mail
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          reminderConfig.autoEnabled
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {reminderConfig.autoEnabled
+                          ? `Auto-Send ON (${
+                              reminderConfig.triggerHoursBefore.length > 0
+                                ? reminderConfig.triggerHoursBefore
+                                    .map((h) => `${h}h`)
+                                    .join(", ")
+                                : "No hours"
+                            } before expiry)`
+                          : "Auto-Send Paused (Manual only)"}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={runningAutoReminders}
+                        onClick={handleRunAutoReminders}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-50 disabled:opacity-50"
+                      >
+                        {runningAutoReminders ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Send className="h-3.5 w-3.5" />
+                        )}
+                        Run Auto-Check Now
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowReminderPanel((v) => !v)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#1E3250] px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-[#15243B]"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        {showReminderPanel
+                          ? "Hide Mail & Timing"
+                          : "Edit Mail & Timing"}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showReminderPanel && (
+                    <div className="mt-4 space-y-4 border-t border-amber-200/70 pt-4">
+                      <div className="grid gap-4 lg:grid-cols-12">
+                        {/* Left: Auto-Send & Hours Before */}
+                        <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 lg:col-span-4">
+                          <label className="flex cursor-pointer items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-900">
+                              Enable Auto-Reminder
+                            </span>
+                            <input
+                              type="checkbox"
+                              checked={reminderConfig.autoEnabled}
+                              onChange={(e) =>
+                                setReminderConfig((prev) => ({
+                                  ...prev,
+                                  autoEnabled: e.target.checked,
+                                }))
+                              }
+                              className="h-4 w-4 rounded border-slate-300 text-emerald-600"
+                            />
+                          </label>
+
+                          <div>
+                            <p className="text-[11px] font-semibold text-slate-600">
+                              Send automatically before 24h expiry:
+                            </p>
+                            <div className="mt-2 space-y-2">
+                              {Array.from(
+                                new Set([
+                                  ...REMINDER_HOUR_OPTIONS,
+                                  ...reminderConfig.triggerHoursBefore,
+                                ])
+                              )
+                                .sort((a, b) => b - a)
+                                .map((hrs) => {
+                                  const checked =
+                                    reminderConfig.triggerHoursBefore.includes(
+                                      hrs
+                                    );
+                                  const isPreset = (
+                                    REMINDER_HOUR_OPTIONS as readonly number[]
+                                  ).includes(hrs);
+                                  return (
+                                    <label
+                                      key={hrs}
+                                      className={`flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                                        checked
+                                          ? "border-amber-400 bg-amber-50 text-amber-950"
+                                          : "border-slate-200 bg-slate-50 text-slate-600"
+                                      }`}
+                                    >
+                                      <span>
+                                        Before {hrs}{" "}
+                                        {hrs === 1 ? "Hour" : "Hours"}
+                                        {!isPreset && (
+                                          <span className="ml-1.5 rounded bg-blue-100 px-1.5 py-0.5 text-[9px] font-bold text-blue-700 uppercase">
+                                            Custom
+                                          </span>
+                                        )}
+                                      </span>
+                                      <input
+                                        type="checkbox"
+                                        checked={checked}
+                                        onChange={(e) =>
+                                          setReminderConfig((prev) => ({
+                                            ...prev,
+                                            triggerHoursBefore: e.target.checked
+                                              ? [
+                                                  ...prev.triggerHoursBefore,
+                                                  hrs,
+                                                ].sort((a, b) => b - a)
+                                              : prev.triggerHoursBefore.filter(
+                                                  (x) => x !== hrs
+                                                ),
+                                          }))
+                                        }
+                                        className="h-4 w-4 rounded border-slate-300 text-amber-600"
+                                      />
+                                    </label>
+                                  );
+                                })}
+                            </div>
+
+                            <div className="mt-3 flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={1}
+                                max={23}
+                                value={customReminderHourInput}
+                                onChange={(e) =>
+                                  setCustomReminderHourInput(e.target.value)
+                                }
+                                placeholder="Custom hrs (1-23)"
+                                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const parsed = Number.parseInt(
+                                    customReminderHourInput,
+                                    10
+                                  );
+                                  if (
+                                    !Number.isFinite(parsed) ||
+                                    parsed < 1 ||
+                                    parsed > 23
+                                  ) {
+                                    setToast({
+                                      type: "error",
+                                      text: "Enter a custom hour between 1 and 23.",
+                                    });
+                                    return;
+                                  }
+                                  setReminderConfig((prev) => ({
+                                    ...prev,
+                                    triggerHoursBefore: Array.from(
+                                      new Set([
+                                        ...prev.triggerHoursBefore,
+                                        parsed,
+                                      ])
+                                    ).sort((a, b) => b - a),
+                                  }));
+                                  setCustomReminderHourInput("");
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#1E3250] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#15243B]"
+                              >
+                                <Plus className="h-3 w-3" />
+                                Add
+                              </button>
+                            </div>
+                          </div>
+
+                          <p className="text-[11px] leading-relaxed text-slate-500">
+                            Server cron endpoint:{" "}
+                            <code className="rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-800">
+                              /api/cron/seat-hold-reminders
+                            </code>
+                          </p>
+                        </div>
+
+                        {/* Right: Editable Mail Subject & Rich Content */}
+                        <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 lg:col-span-8">
+                          <div>
+                            <label className="mb-1 block text-xs font-semibold text-slate-700">
+                              Email Subject
+                            </label>
+                            <input
+                              type="text"
+                              value={reminderConfig.emailSubject}
+                              onChange={(e) =>
+                                setReminderConfig((prev) => ({
+                                  ...prev,
+                                  emailSubject: e.target.value,
+                                }))
+                              }
+                              className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                            />
+                          </div>
+
+                          <div>
+                            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                              <label className="text-xs font-semibold text-slate-700">
+                                Email Content (Formatted)
+                              </label>
+                              <div className="flex flex-wrap gap-1">
+                                {REMINDER_PLACEHOLDERS.map((ph) => (
+                                  <button
+                                    key={ph.key}
+                                    type="button"
+                                    title={ph.desc}
+                                    onClick={() =>
+                                      setReminderConfig((prev) => ({
+                                        ...prev,
+                                        emailBody: `${prev.emailBody} ${ph.key}`,
+                                      }))
+                                    }
+                                    className="rounded-md border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50"
+                                  >
+                                    +{ph.key}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <RichTextEditor
+                              value={reminderConfig.emailBody}
+                              onChange={(html) =>
+                                setReminderConfig((prev) => ({
+                                  ...prev,
+                                  emailBody: html,
+                                }))
+                              }
+                              minHeightClass="min-h-[140px]"
+                            />
+                          </div>
+
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              disabled={savingReminderConfig}
+                              onClick={() => handleSaveReminderConfig()}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:opacity-60"
+                            >
+                              {savingReminderConfig ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Save className="h-3.5 w-3.5" />
+                              )}
+                              {savingReminderConfig
+                                ? "Saving..."
+                                : "Save Reminder Settings"}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {filteredInquiries.length === 0 ? (
@@ -1124,6 +1826,12 @@ export function AdminDashboardClient({
                       `${inq.budgetTier} ${inq.travelStyle ?? ""}`
                     );
                     const pkgInfo = inq.packageDetails;
+                    const holdExpiry = isHold
+                      ? computeSeatHoldExpiry(inq.createdAt, reminderNowMs)
+                      : null;
+                    const rowReminders = isHold
+                      ? reminderLogs.filter((l) => l.inquiryId === inq.id)
+                      : [];
 
                     return (
                       <div
@@ -1153,6 +1861,27 @@ export function AdminDashboardClient({
                             <span className="text-[11px] text-slate-400">
                               · {formatAdminDate(inq.createdAt)}
                             </span>
+                            {isHold && holdExpiry && (
+                              <span
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                                  holdExpiry.isExpired
+                                    ? "border-slate-200 bg-slate-100 text-slate-500"
+                                    : holdExpiry.remainingHoursExact <= 5
+                                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                                    : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                }`}
+                              >
+                                {holdExpiry.isExpired
+                                  ? "24h Expired"
+                                  : `${holdExpiry.hoursLeftLabel} left`}
+                              </span>
+                            )}
+                            {rowReminders.length > 0 && (
+                              <span className="rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700">
+                                {rowReminders.length} reminder
+                                {rowReminders.length === 1 ? "" : "s"} sent
+                              </span>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
@@ -1231,6 +1960,23 @@ export function AdminDashboardClient({
                         </div>
 
                         <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          {isHold && (
+                            <button
+                              type="button"
+                              disabled={sendingReminderId === inq.id}
+                              onClick={() => handleSendManualReminder(inq)}
+                              title="Send 24h Seat Hold reminder email now"
+                              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
+                            >
+                              {sendingReminderId === inq.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Send className="h-3 w-3" />
+                              )}
+                              <span>Send Reminder</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => setInspectingInquiryId(inq.id)}
@@ -1420,17 +2166,250 @@ export function AdminDashboardClient({
                         </button>
                       ))}
                     </div>
+
+                    {/* Grid / List View Switcher */}
+                    <div className="flex gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 text-[11px] font-medium">
+                      <button
+                        type="button"
+                        onClick={() => setPkgViewMode("list")}
+                        title="List View"
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                          pkgViewMode === "list"
+                            ? "bg-[#1E3250] text-white shadow-2xs"
+                            : "text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        <ListIcon className="h-3.5 w-3.5" />
+                        <span>List</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPkgViewMode("grid")}
+                        title="Grid View"
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ${
+                          pkgViewMode === "grid"
+                            ? "bg-[#1E3250] text-white shadow-2xs"
+                            : "text-slate-600 hover:bg-slate-100"
+                        }`}
+                      >
+                        <LayoutGrid className="h-3.5 w-3.5" />
+                        <span>Grid</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="divide-y divide-slate-100">
-                {filteredPackages.length === 0 ? (
-                  <div className="p-10 text-center text-xs text-slate-500">
-                    No packages match the selected search or filters.
-                  </div>
-                ) : (
-                  filteredPackages.map((pkg) => {
+              {filteredPackages.length === 0 ? (
+                <div className="p-10 text-center text-xs text-slate-500">
+                  No packages match the selected search or filters.
+                </div>
+              ) : pkgViewMode === "grid" ? (
+                <div className="grid gap-4 p-6 sm:grid-cols-2 xl:grid-cols-3">
+                  {filteredPackages.map((pkg) => {
+                    const rowSyncing = syncingTarget === pkg.slug;
+                    const rowToggling = togglingFrontId === pkg.id;
+                    const href =
+                      pkg.plansCount > 1
+                        ? `/journeys/${pkg.slug}?plan=${
+                            pkg.planLabels[0]?.toLowerCase().includes("combo")
+                              ? "combo"
+                              : "saver"
+                          }`
+                        : `/journeys/${pkg.slug}`;
+                    const bd = commissionRule.enabled
+                      ? calculateCommissionBreakdown(
+                          pkg.pricePerGuest,
+                          commissionRule
+                        )
+                      : null;
+
+                    return (
+                      <div
+                        key={pkg.id}
+                        className={`flex flex-col overflow-hidden rounded-2xl border shadow-2xs transition hover:shadow-md ${
+                          pkg.removedFromLive
+                            ? "border-rose-200 bg-rose-50/40"
+                            : pkg.isVisibleOnFront
+                            ? "border-slate-200 bg-white"
+                            : "border-amber-200 bg-amber-50/30"
+                        }`}
+                      >
+                        <div className="relative h-40 w-full bg-slate-200">
+                          <Image
+                            src={pkg.heroImage}
+                            alt={pkg.title}
+                            fill
+                            className={`object-cover ${
+                              pkg.isVisibleOnFront ? "" : "opacity-65 grayscale"
+                            }`}
+                            sizes="(max-width: 768px) 100vw, 33vw"
+                          />
+                          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
+                          <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between gap-2">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold shadow-xs ${
+                                pkg.frontVisibilityReason === "removed_from_live"
+                                  ? "bg-rose-600 text-white"
+                                  : pkg.isVisibleOnFront
+                                  ? pkg.frontVisibilityReason === "shown_override"
+                                    ? "bg-blue-600 text-white"
+                                    : "bg-emerald-600 text-white"
+                                  : "bg-amber-500 text-white"
+                              }`}
+                            >
+                              {pkg.frontVisibilityReason ===
+                              "removed_from_live"
+                                ? "Removed from Live"
+                                : pkg.frontVisibilityReason === "hidden_low_seats"
+                                ? `Auto-Hidden (${pkg.seatsLeft} seats)`
+                                : pkg.frontVisibilityReason === "hidden_manual"
+                                ? "Hidden"
+                                : pkg.frontVisibilityReason === "shown_override"
+                                ? `Shown Override (${pkg.seatsLeft})`
+                                : "Live"}
+                            </span>
+                            {pkg.paymentCancellationLocked && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-slate-950 shadow-xs">
+                                <Lock className="h-2.5 w-2.5" />
+                                Locked
+                              </span>
+                            )}
+                          </div>
+                          <div className="absolute right-2.5 bottom-2.5 left-2.5 flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-md bg-white/95 px-2 py-0.5 text-[11px] font-bold text-slate-900 shadow-xs">
+                              Base ₹{pkg.pricePerGuest.toLocaleString("en-IN")}
+                            </span>
+                            {bd && (
+                              <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white shadow-xs">
+                                Sell ₹{bd.finalPrice.toLocaleString("en-IN")}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-1 flex-col justify-between p-4">
+                          <div>
+                            <Link
+                              href={href}
+                              target="_blank"
+                              className="line-clamp-2 text-sm font-bold text-slate-900 hover:text-[#1E3250] hover:underline"
+                            >
+                              {pkg.title}
+                            </Link>
+
+                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[10.5px] font-semibold">
+                              <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-indigo-700">
+                                <Layers className="h-3 w-3 text-indigo-600" />
+                                {pkg.plansCount > 1
+                                  ? `${pkg.plansCount} Plans`
+                                  : "Single Plan"}
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-amber-800">
+                                <FileText className="h-3 w-3 text-amber-600" />
+                                {pkg.itineraryDaysCount} Days
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-sky-700">
+                                <Plane className="h-3 w-3 text-sky-600" />
+                                {pkg.flightsCount} Flights
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-violet-200 bg-violet-50 px-2 py-0.5 text-violet-700">
+                                <MapPin className="h-3 w-3 text-violet-600" />
+                                {pkg.pickupCitiesCount} Cities
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2 py-0.5 text-teal-700">
+                                <Building2 className="h-3 w-3 text-teal-600" />
+                                {pkg.hotelsCount} Hotels
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 ${
+                                  pkg.seatsLeft <= 2
+                                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                                    : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                }`}
+                              >
+                                <CalendarCheck className="h-3 w-3" />
+                                {pkg.openDatesCount}/{pkg.datesCount} Dates (
+                                {pkg.seatsLeft} seats)
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleFrontShow(pkg)}
+                              disabled={rowToggling || pkg.removedFromLive}
+                              className={`inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold shadow-2xs transition disabled:cursor-not-allowed ${
+                                pkg.removedFromLive
+                                  ? "border border-rose-200 bg-rose-100 text-rose-800 opacity-90"
+                                  : pkg.isVisibleOnFront
+                                  ? "bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+                                  : "bg-rose-500 text-white hover:bg-rose-600 disabled:opacity-50"
+                              }`}
+                            >
+                              {rowToggling ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : pkg.isVisibleOnFront ? (
+                                <Eye className="h-3 w-3" />
+                              ) : (
+                                <EyeOff className="h-3 w-3" />
+                              )}
+                              <span>
+                                {pkg.removedFromLive
+                                  ? "Removed"
+                                  : pkg.isVisibleOnFront
+                                  ? "Show: ON"
+                                  : "Show: OFF"}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditorInitialTab("overview");
+                                setEditorApplyPolicyToAll(false);
+                                setEditingPackageId(pkg.id);
+                              }}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-indigo-700"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              <span>Edit</span>
+                            </button>
+
+                            {!pkg.removedFromLive && (
+                              <Link
+                                href={href}
+                                target="_blank"
+                                className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-semibold text-sky-700 transition hover:bg-sky-100"
+                              >
+                                <span>View</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </Link>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleTriggerSync(pkg.slug)}
+                              disabled={syncingTarget !== null}
+                              className="ml-auto inline-flex h-7 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+                            >
+                              {rowSyncing ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <RefreshCw className="h-3 w-3" />
+                              )}
+                              <span>{rowSyncing ? "Syncing" : "Sync"}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {filteredPackages.map((pkg) => {
                     const rowSyncing = syncingTarget === pkg.slug;
                     const rowToggling = togglingFrontId === pkg.id;
                     const href =
@@ -1666,9 +2645,9 @@ export function AdminDashboardClient({
                         </div>
                       </div>
                     );
-                  })
-                )}
-              </div>
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -2488,6 +3467,684 @@ export function AdminDashboardClient({
             </div>
           )}
 
+          {/* TAB: FLASH SALE */}
+          {activeTab === "flash-sale" && (
+            <div className="space-y-6">
+              {(() => {
+                const evalNow = evaluateFlashSaleStatus(flashSale, flashNowMs);
+                const targetMs = evalNow.activeEndsAtMs ?? evalNow.nextStartsAtMs ?? 0;
+                const countdown = formatCountdownParts(Math.max(0, targetMs - flashNowMs));
+                const weekdayOptions = [
+                  { idx: 0, label: "Sun" },
+                  { idx: 1, label: "Mon" },
+                  { idx: 2, label: "Tue" },
+                  { idx: 3, label: "Wed" },
+                  { idx: 4, label: "Thu" },
+                  { idx: 5, label: "Fri" },
+                  { idx: 6, label: "Sat" },
+                ];
+
+                return (
+                  <>
+                    <div className="overflow-hidden rounded-3xl border border-rose-200/80 bg-white shadow-sm">
+                      <div className="flex flex-col justify-between gap-4 bg-gradient-to-r from-[#2A0E1C] via-[#4C142B] to-[#1E3250] p-6 text-white lg:flex-row lg:items-center">
+                        <div>
+                          <div className="inline-flex items-center gap-2 rounded-full bg-rose-500/25 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-rose-200">
+                            <Zap className="h-3.5 w-3.5 fill-amber-300 text-amber-300" />
+                            Flash Sale &amp; Timed Promotions
+                          </div>
+                          <h2 className="mt-2 font-editorial text-2xl font-semibold text-white">
+                            Manage Flash Sale Banner &amp; Discounts
+                          </h2>
+                          <p className="mt-1 text-xs text-slate-300">
+                            Run instant percentage or flat INR discounts on a specific date range or recurring weekly window (e.g. Sunday 6 PM – 8 PM IST).
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3">
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold ${
+                              evalNow.isActiveNow
+                                ? "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40"
+                                : evalNow.isUpcomingTeaser
+                                ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40"
+                                : "bg-slate-700/80 text-slate-300"
+                            }`}
+                          >
+                            <span
+                              className={`h-2 w-2 rounded-full ${
+                                evalNow.isActiveNow
+                                  ? "animate-ping bg-emerald-400"
+                                  : evalNow.isUpcomingTeaser
+                                  ? "bg-amber-300"
+                                  : "bg-slate-400"
+                              }`}
+                            />
+                            {evalNow.isActiveNow
+                              ? "LIVE ON STOREFRONT"
+                              : evalNow.isUpcomingTeaser
+                              ? "SCHEDULED / TEASER"
+                              : "PAUSED / INACTIVE"}
+                          </span>
+
+                          <button
+                            type="button"
+                            disabled={savingFlashSale}
+                            onClick={() =>
+                              handleSaveFlashSale({
+                                ...flashSale,
+                                enabled: !flashSale.enabled,
+                              })
+                            }
+                            className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold transition disabled:opacity-60 ${
+                              flashSale.enabled
+                                ? "bg-slate-700 text-slate-200 hover:bg-slate-600"
+                                : "bg-emerald-500 text-white hover:bg-emerald-600"
+                            }`}
+                          >
+                            {flashSale.enabled ? "Pause Flash Sale" : "Activate Now"}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={savingFlashSale}
+                            onClick={() =>
+                              handleSaveFlashSale({
+                                ...flashSale,
+                                enabled: true,
+                              })
+                            }
+                            className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#D92B4B] to-[#B08434] px-5 py-2 text-xs font-bold text-white shadow-sm transition hover:opacity-95 disabled:opacity-60"
+                          >
+                            {savingFlashSale ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Save className="h-3.5 w-3.5" />
+                            )}
+                            {savingFlashSale
+                              ? "Saving..."
+                              : flashSale.enabled
+                              ? "Save Flash Sale"
+                              : "Save & Activate Flash Sale"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid gap-6 p-6 lg:grid-cols-12">
+                        {/* Left Column: Discount & Schedule */}
+                        <div className="space-y-6 lg:col-span-7">
+                          {/* Discount Config */}
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                            <h3 className="text-sm font-bold text-slate-900">
+                              1. Discount Rule
+                            </h3>
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                              <div>
+                                <label className="text-xs font-semibold text-slate-600">
+                                  Discount Type
+                                </label>
+                                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                                  {(
+                                    [
+                                      { key: "PERCENT", label: "Percentage (%)" },
+                                      { key: "FLAT", label: "Flat INR (₹)" },
+                                    ] as {
+                                      key: FlashSaleDiscountType;
+                                      label: string;
+                                    }[]
+                                  ).map((opt) => (
+                                    <button
+                                      key={opt.key}
+                                      type="button"
+                                      onClick={() =>
+                                        setFlashSale((prev) => ({
+                                          ...prev,
+                                          discountType: opt.key,
+                                        }))
+                                      }
+                                      className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                                        flashSale.discountType === opt.key
+                                          ? "border-rose-500 bg-rose-50 text-rose-700"
+                                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div>
+                                <label className="text-xs font-semibold text-slate-600">
+                                  {flashSale.discountType === "PERCENT"
+                                    ? "Discount Percentage (%)"
+                                    : "Flat Discount Amount (₹ per adult)"}
+                                </label>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={flashSale.discountType === "PERCENT" ? 90 : 500000}
+                                  value={flashSale.discountValue}
+                                  onChange={(e) =>
+                                    setFlashSale((prev) => ({
+                                      ...prev,
+                                      discountValue: Math.max(
+                                        0,
+                                        Number(e.target.value) || 0
+                                      ),
+                                    }))
+                                  }
+                                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-900 focus:border-rose-400 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Schedule Config */}
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <h3 className="text-sm font-bold text-slate-900">
+                                2. Schedule &amp; Timing (IST)
+                              </h3>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFlashSale((prev) => ({
+                                    ...prev,
+                                    scheduleMode: "WEEKLY_WINDOW",
+                                    daysOfWeek: [0],
+                                    startTime: "18:00",
+                                    endTime: "20:00",
+                                    showUpcomingTeaser: true,
+                                    title: "Sunday Evening Flash Sale",
+                                    subtitle:
+                                      "2-hour exclusive window every Sunday 6 PM – 8 PM IST on select luxury departures.",
+                                  }))
+                                }
+                                className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                              >
+                                Preset: Sunday 6 PM – 8 PM
+                              </button>
+                            </div>
+
+                            <div className="mt-3 grid grid-cols-3 gap-2">
+                              {(
+                                [
+                                  { key: "WEEKLY_WINDOW", label: "Day & Time Window" },
+                                  { key: "DATE_RANGE", label: "Specific Dates" },
+                                  { key: "ALWAYS", label: "Always Active" },
+                                ] as {
+                                  key: FlashSaleScheduleMode;
+                                  label: string;
+                                }[]
+                              ).map((mode) => (
+                                <button
+                                  key={mode.key}
+                                  type="button"
+                                  onClick={() =>
+                                    setFlashSale((prev) => ({
+                                      ...prev,
+                                      scheduleMode: mode.key,
+                                    }))
+                                  }
+                                  className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                                    flashSale.scheduleMode === mode.key
+                                      ? "border-indigo-500 bg-indigo-50 text-indigo-700"
+                                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                                  }`}
+                                >
+                                  {mode.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {flashSale.scheduleMode === "WEEKLY_WINDOW" && (
+                              <div className="mt-4 space-y-3">
+                                <div>
+                                  <label className="text-xs font-semibold text-slate-600">
+                                    Active Days of Week
+                                  </label>
+                                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                    {weekdayOptions.map((d) => {
+                                      const active = flashSale.daysOfWeek.includes(
+                                        d.idx
+                                      );
+                                      return (
+                                        <button
+                                          key={d.idx}
+                                          type="button"
+                                          onClick={() =>
+                                            setFlashSale((prev) => {
+                                              const exists =
+                                                prev.daysOfWeek.includes(d.idx);
+                                              const nextDays = exists
+                                                ? prev.daysOfWeek.filter(
+                                                    (x) => x !== d.idx
+                                                  )
+                                                : [...prev.daysOfWeek, d.idx].sort(
+                                                    (a, b) => a - b
+                                                  );
+                                              return {
+                                                ...prev,
+                                                daysOfWeek:
+                                                  nextDays.length > 0
+                                                    ? nextDays
+                                                    : [d.idx],
+                                              };
+                                            })
+                                          }
+                                          className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+                                            active
+                                              ? "bg-[#1E3250] text-white"
+                                              : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                                          }`}
+                                        >
+                                          {d.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-3">
+                                  <div>
+                                    <label className="text-xs font-semibold text-slate-600">
+                                      Start Time (IST)
+                                    </label>
+                                    <input
+                                      type="time"
+                                      value={flashSale.startTime}
+                                      onChange={(e) =>
+                                        setFlashSale((prev) => ({
+                                          ...prev,
+                                          startTime: e.target.value,
+                                        }))
+                                      }
+                                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="text-xs font-semibold text-slate-600">
+                                      End Time (IST)
+                                    </label>
+                                    <input
+                                      type="time"
+                                      value={flashSale.endTime}
+                                      onChange={(e) =>
+                                        setFlashSale((prev) => ({
+                                          ...prev,
+                                          endTime: e.target.value,
+                                        }))
+                                      }
+                                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-900"
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            {flashSale.scheduleMode === "DATE_RANGE" && (
+                              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div>
+                                  <label className="text-xs font-semibold text-slate-600">
+                                    Start Date &amp; Time
+                                  </label>
+                                  <input
+                                    type="datetime-local"
+                                    value={
+                                      flashSale.startAt
+                                        ? flashSale.startAt.slice(0, 16)
+                                        : ""
+                                    }
+                                    onChange={(e) =>
+                                      setFlashSale((prev) => ({
+                                        ...prev,
+                                        startAt: e.target.value
+                                          ? new Date(e.target.value).toISOString()
+                                          : null,
+                                      }))
+                                    }
+                                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-xs font-semibold text-slate-600">
+                                    End Date &amp; Time
+                                  </label>
+                                  <input
+                                    type="datetime-local"
+                                    value={
+                                      flashSale.endAt
+                                        ? flashSale.endAt.slice(0, 16)
+                                        : ""
+                                    }
+                                    onChange={(e) =>
+                                      setFlashSale((prev) => ({
+                                        ...prev,
+                                        endAt: e.target.value
+                                          ? new Date(e.target.value).toISOString()
+                                          : null,
+                                      }))
+                                    }
+                                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            <label className="mt-4 flex items-center gap-2 text-xs font-medium text-slate-700">
+                              <input
+                                type="checkbox"
+                                checked={flashSale.showUpcomingTeaser}
+                                onChange={(e) =>
+                                  setFlashSale((prev) => ({
+                                    ...prev,
+                                    showUpcomingTeaser: e.target.checked,
+                                  }))
+                                }
+                                className="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                              />
+                              Show Home Banner countdown teaser before the sale starts
+                            </label>
+                          </div>
+
+                          {/* Target Packages */}
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                            <h3 className="text-sm font-bold text-slate-900">
+                              3. Target Packages
+                            </h3>
+                            <div className="mt-2.5 flex gap-2">
+                              {(
+                                [
+                                  { key: "ALL", label: "All Storefront Packages" },
+                                  {
+                                    key: "SELECTED",
+                                    label: `Selected Packages (${flashSale.packageSlugs.length})`,
+                                  },
+                                ] as {
+                                  key: FlashSaleTargetScope;
+                                  label: string;
+                                }[]
+                              ).map((s) => (
+                                <button
+                                  key={s.key}
+                                  type="button"
+                                  onClick={() =>
+                                    setFlashSale((prev) => ({
+                                      ...prev,
+                                      targetScope: s.key,
+                                    }))
+                                  }
+                                  className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                                    flashSale.targetScope === s.key
+                                      ? "border-emerald-500 bg-emerald-50 text-emerald-800"
+                                      : "border-slate-200 bg-white text-slate-600"
+                                  }`}
+                                >
+                                  {s.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {flashSale.targetScope === "SELECTED" && (
+                              <div className="mt-3 max-h-48 space-y-1.5 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2.5">
+                                {packages.map((p) => {
+                                  const checked = flashSale.packageSlugs.includes(
+                                    p.slug
+                                  );
+                                  return (
+                                    <label
+                                      key={p.id}
+                                      className="flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs hover:bg-slate-50"
+                                    >
+                                      <span className="flex items-center gap-2 font-medium text-slate-800">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={(e) =>
+                                            setFlashSale((prev) => ({
+                                              ...prev,
+                                              packageSlugs: e.target.checked
+                                                ? [...prev.packageSlugs, p.slug]
+                                                : prev.packageSlugs.filter(
+                                                    (slug) => slug !== p.slug
+                                                  ),
+                                            }))
+                                          }
+                                          className="h-3.5 w-3.5 rounded border-slate-300 text-rose-600"
+                                        />
+                                        {p.title}
+                                      </span>
+                                      <span className="text-[11px] text-slate-400">
+                                        {p.destinationName}
+                                      </span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Right Column: Banner Copy, Image Upload & Live Preview */}
+                        <div className="space-y-6 lg:col-span-5">
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                            <h3 className="text-sm font-bold text-slate-900">
+                              4. Home Banner Copy &amp; Artwork
+                            </h3>
+                            <div className="mt-3 space-y-3">
+                              <div>
+                                <label className="text-xs font-semibold text-slate-600">
+                                  Banner Badge Pill
+                                </label>
+                                <input
+                                  type="text"
+                                  value={flashSale.badgeText}
+                                  onChange={(e) =>
+                                    setFlashSale((prev) => ({
+                                      ...prev,
+                                      badgeText: e.target.value,
+                                    }))
+                                  }
+                                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="text-xs font-semibold text-slate-600">
+                                  Banner Headline
+                                </label>
+                                <input
+                                  type="text"
+                                  value={flashSale.title}
+                                  onChange={(e) =>
+                                    setFlashSale((prev) => ({
+                                      ...prev,
+                                      title: e.target.value,
+                                    }))
+                                  }
+                                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="text-xs font-semibold text-slate-600">
+                                  Banner Subtitle
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  value={flashSale.subtitle}
+                                  onChange={(e) =>
+                                    setFlashSale((prev) => ({
+                                      ...prev,
+                                      subtitle: e.target.value,
+                                    }))
+                                  }
+                                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
+                                />
+                              </div>
+
+                              <div>
+                                <label className="text-xs font-semibold text-slate-600">
+                                  Banner Image (Upload or URL)
+                                </label>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#1E3250] px-3 py-2 text-xs font-semibold text-white hover:bg-[#16253C]">
+                                    {uploadingBanner ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <Upload className="h-3.5 w-3.5" />
+                                    )}
+                                    {uploadingBanner
+                                      ? "Uploading..."
+                                      : "Upload Banner"}
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      className="hidden"
+                                      onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        if (file) void handleUploadFlashBanner(file);
+                                        e.target.value = "";
+                                      }}
+                                    />
+                                  </label>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFlashSale((prev) => ({
+                                        ...prev,
+                                        bannerImage:
+                                          DEFAULT_FLASH_SALE.bannerImage,
+                                      }))
+                                    }
+                                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                                  >
+                                    Use Default Banner
+                                  </button>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={flashSale.bannerImage}
+                                  onChange={(e) =>
+                                    setFlashSale((prev) => ({
+                                      ...prev,
+                                      bannerImage: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="/images/flash-sale-banner.jpg"
+                                  className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Live Banner Preview */}
+                          <div className="overflow-hidden rounded-2xl border border-amber-300/60 bg-[#1B1220] text-white shadow-md">
+                            <div className="relative h-36 w-full overflow-hidden">
+                              <Image
+                                src={
+                                  flashSale.bannerImage ||
+                                  DEFAULT_FLASH_SALE.bannerImage
+                                }
+                                alt="Flash Sale Banner Preview"
+                                fill
+                                unoptimized
+                                className="object-cover opacity-55"
+                              />
+                              <div className="absolute inset-0 bg-gradient-to-r from-[#1A0D18]/90 via-[#1A0D18]/65 to-transparent" />
+                              <div className="absolute inset-0 flex flex-col justify-between p-4">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                                    <Zap className="h-3 w-3 fill-amber-200 text-amber-200" />
+                                    {flashSale.badgeText || "FLASH SALE"}
+                                  </span>
+                                  <span
+                                    className="rounded-full bg-black/50 px-2.5 py-0.5 text-[10px] font-bold tabular-nums text-amber-200"
+                                    suppressHydrationWarning
+                                  >
+                                    {countdown.hours}:{countdown.minutes}:
+                                    {countdown.seconds}
+                                  </span>
+                                </div>
+                                <div>
+                                  <p className="font-editorial text-lg font-semibold leading-tight text-white">
+                                    {flashSale.title}
+                                  </p>
+                                  <p className="mt-0.5 line-clamp-2 text-[11px] text-amber-100/85">
+                                    {flashSale.subtitle}
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Live Discount Price Preview */}
+                    <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm">
+                      <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-6 py-4">
+                        <div>
+                          <h3 className="text-sm font-bold text-slate-900">
+                            Flash Sale Price Preview ({packages.length} Packages)
+                          </h3>
+                          <p className="text-xs text-slate-500">
+                            Shows how your current discount applies on top of Commission-adjusted selling prices.
+                          </p>
+                        </div>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
+                            <tr>
+                              <th className="px-5 py-3">Package</th>
+                              <th className="px-4 py-3">Selling Price</th>
+                              <th className="px-4 py-3">Flash Discount</th>
+                              <th className="px-4 py-3">Flash Sale Price</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {packages.slice(0, 12).map((pkg) => {
+                              const comm = calculateCommissionBreakdown(
+                                pkg.pricePerGuest,
+                                commissionRule
+                              );
+                              const flashRes = applyFlashSaleDiscount(
+                                comm.finalPrice,
+                                { ...flashSale, enabled: true, scheduleMode: "ALWAYS" },
+                                pkg.slug
+                              );
+                              return (
+                                <tr key={pkg.id} className="hover:bg-slate-50/80">
+                                  <td className="px-5 py-3 font-semibold text-slate-800">
+                                    {pkg.title}
+                                  </td>
+                                  <td className="px-4 py-3 tabular-nums text-slate-600">
+                                    ₹{comm.finalPrice.toLocaleString("en-IN")}
+                                  </td>
+                                  <td className="px-4 py-3 font-semibold text-rose-600 tabular-nums">
+                                    {flashRes.isApplied
+                                      ? `-₹${flashRes.discountAmount.toLocaleString("en-IN")} (${flashRes.discountLabel})`
+                                      : "Not targeted"}
+                                  </td>
+                                  <td className="px-4 py-3 font-bold text-emerald-700 tabular-nums">
+                                    ₹{flashRes.discountedPrice.toLocaleString("en-IN")}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          )}
+
           {/* TAB 4: SYNC HISTORY */}
           {activeTab === "sync" && (
             <div className="overflow-hidden rounded-3xl border border-slate-200/90 bg-gradient-to-br from-slate-50 via-white to-blue-50/50 shadow-sm">
@@ -2594,46 +4251,257 @@ export function AdminDashboardClient({
           )}
 
           {/* TAB 5: DESTINATIONS & AUDIENCE */}
-          {activeTab === "audience" && (
-            <div className="grid gap-6 lg:grid-cols-12">
-              <div className="rounded-3xl border border-blue-200/70 bg-gradient-to-br from-slate-50 via-white to-blue-50/70 p-6 shadow-sm lg:col-span-7">
-                <h2 className="font-editorial text-2xl font-semibold text-slate-900">
-                  Active Destinations ({destinations.length})
-                </h2>
-                <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                  {destinations.map((d, idx) => {
-                    const cardTints = [
-                      "border-blue-200/80 bg-gradient-to-br from-blue-50/80 to-white",
-                      "border-indigo-200/80 bg-gradient-to-br from-indigo-50/80 to-white",
-                      "border-emerald-200/80 bg-gradient-to-br from-emerald-50/70 to-white",
-                      "border-amber-200/80 bg-gradient-to-br from-amber-50/70 to-white",
-                    ];
-                    return (
-                      <div
-                        key={d.id}
-                        className={`rounded-2xl border p-4 shadow-2xs ${
-                          cardTints[idx % cardTints.length]
-                        }`}
+          {/* TAB: DESTINATIONS MANAGER (/destinations) */}
+          {activeTab === "destinations" && (
+            <div className="space-y-6">
+              {/* Destinations Manager (/destinations) */}
+              <div className="rounded-3xl border border-blue-200/70 bg-gradient-to-br from-slate-50 via-white to-blue-50/70 p-6 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-editorial text-2xl font-semibold text-slate-900">
+                      Destinations Manager ({destinations.length})
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Add, edit, or remove sanctuaries shown on{" "}
+                      <Link
+                        href="/destinations"
+                        target="_blank"
+                        className="font-semibold text-blue-600 hover:underline"
                       >
-                        <div className="flex items-center justify-between">
-                          <span className="text-sm font-bold text-slate-900">
-                            {d.name}
+                        /destinations
+                      </Link>
+                      .
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Link
+                      href="/destinations"
+                      target="_blank"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700"
+                    >
+                      View /destinations
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setEditingDestination("NEW")}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-700"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add Destination
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {destinations.map((d) => (
+                    <div
+                      key={d.id}
+                      className="flex flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-2xs transition hover:shadow-sm"
+                    >
+                      <div className="relative h-32 w-full bg-slate-200">
+                        <Image
+                          src={d.heroImage || "/images/dest-bali.jpg"}
+                          alt={d.name}
+                          fill
+                          unoptimized
+                          className="object-cover"
+                        />
+                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                          <span className="rounded-full bg-[#0B1120]/80 px-2.5 py-0.5 text-[10px] font-semibold text-white backdrop-blur-xs">
+                            {d.region}
                           </span>
-                          <span className="rounded-full bg-white/90 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 shadow-2xs">
-                            {d.packageCount} packages
-                          </span>
+                          {d.featured && (
+                            <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-slate-900">
+                              Featured
+                            </span>
+                          )}
                         </div>
-                        <p className="mt-1 text-xs text-slate-600">
-                          {d.region} · Starting ₹
-                          {d.startingPrice.toLocaleString("en-IN")}
-                        </p>
+                        <span className="absolute right-2.5 bottom-2.5 rounded-full bg-white/95 px-2.5 py-0.5 text-[10px] font-bold text-blue-700 shadow-xs">
+                          {d.packageCount} pkg{d.packageCount === 1 ? "" : "s"}
+                        </span>
                       </div>
-                    );
-                  })}
+
+                      <div className="flex flex-1 flex-col justify-between p-4">
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <h3 className="text-sm font-bold text-slate-900">
+                              {d.name}
+                            </h3>
+                            <span className="text-[11px] font-medium text-slate-400">
+                              #{d.sortOrder}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 line-clamp-1 text-xs font-medium text-blue-700">
+                            {d.tagline}
+                          </p>
+                          <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">
+                            {stripHtmlTags(d.description)}
+                          </p>
+                        </div>
+
+                        <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
+                          <span className="text-[11px] text-slate-500">
+                            Season: {d.bestSeason}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingDestination(d)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              disabled={
+                                deletingDestinationId === d.id ||
+                                d.packageCount > 0
+                              }
+                              title={
+                                d.packageCount > 0
+                                  ? `Cannot delete while ${d.packageCount} package(s) are linked`
+                                  : "Delete destination"
+                              }
+                              onClick={() => handleDeleteDestination(d)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              {deletingDestinationId === d.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3 w-3" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
+            </div>
+          )}
 
-              <div className="rounded-3xl bg-[#0B1120] p-6 text-slate-100 shadow-md lg:col-span-5">
+          {/* TAB: TRAVEL JOURNAL MANAGER (/journal) */}
+          {activeTab === "journal" && (
+            <div className="space-y-6">
+              {/* Travel Journal Manager (/journal) */}
+              <div className="rounded-3xl border border-amber-200/70 bg-gradient-to-br from-[#FFFDF9] via-white to-amber-50/50 p-6 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-editorial text-2xl font-semibold text-slate-900">
+                      Travel Journal Manager ({journalArticles.length})
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Publish, edit, or delete editorial articles shown on{" "}
+                      <Link
+                        href="/journal"
+                        target="_blank"
+                        className="font-semibold text-[#8F6327] hover:underline"
+                      >
+                        /journal
+                      </Link>
+                      .
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Link
+                      href="/journal"
+                      target="_blank"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-[#B4833E] hover:text-[#1E3250]"
+                    >
+                      View /journal
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setEditingJournal("NEW")}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#1E3250] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#15243B]"
+                    >
+                      <Plus className="h-3.5 w-3.5 text-[#E2B96F]" />
+                      Add Journal Article
+                    </button>
+                  </div>
+                </div>
+
+                {journalArticles.length === 0 ? (
+                  <p className="mt-4 text-xs text-slate-500">
+                    No database journal articles yet. Click &quot;Add Journal Article&quot; to publish your first story.
+                  </p>
+                ) : (
+                  <div className="mt-5 grid gap-4 md:grid-cols-2">
+                    {journalArticles.map((art) => (
+                      <div
+                        key={art.id}
+                        className="flex gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+                      >
+                        <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-xl bg-slate-200">
+                          <Image
+                            src={art.coverImage || "/images/dest-kerala.jpg"}
+                            alt={art.title}
+                            fill
+                            unoptimized
+                            className="object-cover"
+                          />
+                        </div>
+                        <div className="flex min-w-0 flex-1 flex-col justify-between">
+                          <div>
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-bold tracking-wider text-[#8F6327] uppercase">
+                              <span>{art.category}</span>
+                              <span className="text-slate-400">
+                                {art.readTime}
+                              </span>
+                            </div>
+                            <h3 className="mt-0.5 truncate text-sm font-bold text-slate-900">
+                              {art.title}
+                            </h3>
+                            <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">
+                              {art.excerpt}
+                            </p>
+                          </div>
+
+                          <div className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
+                            <span className="truncate text-[11px] text-slate-500">
+                              By {art.authorName}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingJournal(art)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingJournalId === art.id}
+                                onClick={() => handleDeleteJournal(art)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                              >
+                                {deletingJournalId === art.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Trash2 className="h-3 w-3" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: SUBSCRIBERS & AUDIENCE */}
+          {activeTab === "audience" && (
+            <div className="space-y-6">
+              {/* Newsletter Subscribers */}
+              <div className="rounded-3xl bg-[#0B1120] p-6 text-slate-100 shadow-md">
                 <div className="flex items-center justify-between">
                   <h2 className="font-editorial text-2xl font-semibold text-white">
                     Newsletter Subscribers ({subscribers.length})
@@ -2664,8 +4532,8 @@ export function AdminDashboardClient({
                 <div className="mt-6 flex items-center gap-2 border-t border-slate-800 pt-4 text-xs text-slate-400">
                   <ShieldCheck className="h-4 w-4 text-emerald-400" />
                   <span>
-                    {reviewsCount} Guest Reviews · {journalCount} Editorial
-                    Articles
+                    {reviewsCount} Guest Reviews ·{" "}
+                    {journalArticles.length || journalCount} Editorial Articles
                   </span>
                 </div>
               </div>
@@ -2673,6 +4541,54 @@ export function AdminDashboardClient({
           )}
         </div>
       </div>
+
+      {editingDestination && (
+        <AdminDestinationModal
+          initialDestination={
+            editingDestination === "NEW" ? null : editingDestination
+          }
+          onClose={() => setEditingDestination(null)}
+          onSaved={(savedDest, isNew) => {
+            setDestinations((prev) =>
+              isNew
+                ? [...prev, savedDest].sort(
+                    (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name)
+                  )
+                : prev.map((d) => (d.id === savedDest.id ? savedDest : d))
+            );
+            setEditingDestination(null);
+            setToast({
+              type: "success",
+              text: isNew
+                ? `Destination "${savedDest.name}" created & live on /destinations.`
+                : `Destination "${savedDest.name}" updated.`,
+            });
+            router.refresh();
+          }}
+        />
+      )}
+
+      {editingJournal && (
+        <AdminJournalModal
+          initialArticle={editingJournal === "NEW" ? null : editingJournal}
+          onClose={() => setEditingJournal(null)}
+          onSaved={(savedArt, isNew) => {
+            setJournalArticles((prev) =>
+              isNew
+                ? [savedArt, ...prev]
+                : prev.map((a) => (a.id === savedArt.id ? savedArt : a))
+            );
+            setEditingJournal(null);
+            setToast({
+              type: "success",
+              text: isNew
+                ? `Journal article "${savedArt.title}" published to /journal.`
+                : `Journal article "${savedArt.title}" updated.`,
+            });
+            router.refresh();
+          }}
+        />
+      )}
 
       {editingPackageId && (
         <AdminPackageEditorModal

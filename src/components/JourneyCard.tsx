@@ -1,14 +1,15 @@
 import Image from "next/image";
 import Link from "next/link";
 import {
-  ArrowRight,
   Building2,
   Calendar,
   MapPin,
   Plane,
   Users,
   Utensils,
+  Zap,
 } from "lucide-react";
+import { applyFlashSaleDiscount } from "@/lib/flash-sale";
 import type { PackageDTO } from "@/lib/queries";
 import { getSeatAvailabilityVisual } from "@/lib/seat-availability";
 
@@ -18,6 +19,11 @@ export function JourneyCard({ pkg }: { pkg: PackageDTO }) {
   const seatsLeft = pkg.seatsLeft ?? 20;
   const seatsTotal = pkg.seatsTotal ?? 40;
   const seatStatus = getSeatAvailabilityVisual(seatsLeft, seatsTotal);
+  const flashPrice = applyFlashSaleDiscount(
+    pkg.pricePerGuest,
+    pkg.flashSale,
+    pkg.slug
+  );
 
   const targetPlan = pkg.startingPlanCode || "combo";
   const detailHref = pkg.hasMultiplePlans
@@ -41,8 +47,15 @@ export function JourneyCard({ pkg }: { pkg: PackageDTO }) {
         <div className="absolute inset-0 bg-gradient-to-t from-slate-900/65 via-transparent to-transparent" />
 
         {/* Top Badges */}
-        {badges.length > 0 && (
+        {(badges.length > 0 || flashPrice.isApplied) && (
           <div className="absolute top-3 left-3 right-3 flex flex-wrap gap-1.5">
+            {flashPrice.isApplied && (
+              <span className="inline-flex animate-pulse items-center gap-1 rounded-md bg-gradient-to-r from-rose-600 to-amber-500 px-2.5 py-1 text-[10px] font-bold tracking-wide text-white shadow-sm">
+                <Zap className="h-3 w-3 fill-current" />
+                {pkg.flashSale?.badgeText || "FLASH SALE"} ·{" "}
+                {flashPrice.discountLabel}
+              </span>
+            )}
             {badges.map((badge) => {
               const isMulti = badge.startsWith("Available in");
               return (
@@ -147,41 +160,44 @@ export function JourneyCard({ pkg }: { pkg: PackageDTO }) {
       </div>
 
       {/* Footer: Price & CTA */}
-      <div className="flex items-center justify-between gap-3 border-t border-slate-100 bg-[#F8F9FC] px-5 py-4">
-        <div className="tabular-nums">
-          {pkg.hasMultiplePlans ? (
-            <>
-              <span className="block text-[11px] font-medium text-slate-500">
+      <div className="flex items-end justify-between gap-3 border-t border-slate-100 bg-[#F8F9FC] px-5 py-4">
+        <div className="min-w-0 tabular-nums">
+          <span className="mb-1 block text-[11px] font-medium text-slate-500">
+            {pkg.hasMultiplePlans ? (
+              <>
                 Starting from ·{" "}
                 <span className="font-semibold text-[#1E3250]">
                   {pkg.planTier}
                 </span>
+              </>
+            ) : (
+              "Starting at"
+            )}
+          </span>
+
+          {flashPrice.isApplied && (
+            <div className="mb-1 flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-slate-600 line-through decoration-rose-500/80 decoration-2">
+                ₹{flashPrice.originalPrice.toLocaleString("en-IN")}
               </span>
-              <div className="flex items-baseline gap-1">
-                <span className="font-editorial text-2xl font-semibold text-[#111827]">
-                  ₹{pkg.pricePerGuest.toLocaleString("en-IN")}
-                </span>
-                <span className="text-[11px] text-slate-500">per person</span>
-              </div>
-            </>
-          ) : (
-            <>
-              <span className="block text-[11px] font-medium text-slate-500">
-                Starting at
+              <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                Save ₹{flashPrice.discountAmount.toLocaleString("en-IN")}
               </span>
-              <span className="font-editorial block text-2xl font-semibold leading-none text-[#111827]">
-                ₹{pkg.pricePerGuest.toLocaleString("en-IN")}
-              </span>
-              {pkg.emiAvailable && (
-                <Link
-                  href={detailHref}
-                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#8F6327] hover:text-[#1E3250]"
-                >
-                  or EMI available <ArrowRight className="h-3 w-3" />
-                </Link>
-              )}
-            </>
+            </div>
           )}
+
+          <div className="flex flex-wrap items-baseline gap-1.5">
+            <span
+              className={`font-editorial text-2xl font-bold leading-none ${
+                flashPrice.isApplied ? "text-[#C82342]" : "text-[#111827]"
+              }`}
+            >
+              ₹{flashPrice.discountedPrice.toLocaleString("en-IN")}
+            </span>
+            <span className="text-xs font-semibold text-[#1E3250]">
+              per person
+            </span>
+          </div>
         </div>
 
         <Link

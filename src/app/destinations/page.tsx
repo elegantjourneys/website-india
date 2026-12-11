@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { ArrowRight, Calendar, MapPin } from "lucide-react";
 import { getDestinations } from "@/lib/queries";
+import { RichTextContent } from "@/components/RichTextContent";
 
 export const dynamic = "force-dynamic";
 
@@ -64,9 +65,10 @@ export default async function DestinationsPage() {
                 <p className="mt-2 text-base font-medium text-blue-700">
                   {dest.tagline}
                 </p>
-                <p className="mt-4 text-sm leading-relaxed text-slate-600 sm:text-base">
-                  {dest.description}
-                </p>
+                <RichTextContent
+                  content={dest.description}
+                  className="mt-4 text-sm leading-relaxed text-slate-600 sm:text-base"
+                />
               </div>
 
               <div className="mt-8 flex flex-wrap items-center gap-4 border-t border-slate-100 pt-6">

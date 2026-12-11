@@ -156,3 +156,24 @@ model CommissionRule {
   conditions      Json?
   updatedAt       DateTime @updatedAt
 }
+
+model FlashSale {
+  id                 String   @id @default("default")
+  enabled            Boolean  @default(false)
+  title              String   @default("Sunday Golden Hour Flash Sale")
+  subtitle           String   @default("Limited-time savings across curated luxury departures")
+  badgeText          String   @default("FLASH SALE")
+  bannerImage        String   @default("/images/flash-sale-banner.jpg")
+  discountType       String   @default("PERCENT")
+  discountValue      Float    @default(10)
+  scheduleMode       String   @default("WEEKLY_WINDOW")
+  daysOfWeek         Int[]    @default([0])
+  startTime          String   @default("18:00")
+  endTime            String   @default("20:00")
+  startAt            DateTime?
+  endAt              DateTime?
+  showUpcomingTeaser Boolean  @default(false)
+  targetScope        String   @default("ALL")
+  packageSlugs       String[] @default([])
+  updatedAt          DateTime @updatedAt
+}

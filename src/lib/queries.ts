@@ -7,6 +7,11 @@ import {
 } from "@/data/catalog";
 import { prisma } from "@/lib/prisma";
 import { getCommissionRule } from "@/lib/commission-server";
+import {
+  isFlashSaleApplicableToPackage,
+  type FlashSaleDTO,
+} from "@/lib/flash-sale";
+import { getFlashSaleRule } from "@/lib/flash-sale-server";
 import { resolvePackageFrontVisibility } from "@/lib/seat-availability";
 import {
   applyCommissionToDetailData,
@@ -65,6 +70,7 @@ export interface PackageDTO {
   inclusions: string[];
   itinerary: ItineraryDay[];
   detailData: PackageDetailData | null;
+  flashSale?: FlashSaleDTO | null;
   overview: string;
   destination: {
     slug: string;
@@ -191,7 +197,8 @@ interface RawDbPackageRow {
 function hydratePackageRecord(
   p: RawDbPackageRow,
   commissionRule: CommissionRuleDTO,
-  todayIso: string
+  todayIso: string,
+  flashSaleRule?: FlashSaleDTO | null
 ): PackageDTO {
   const rawDetail = (p.detailData ?? null) as unknown as PackageDetailData | null;
   const commissionedDetail = applyCommissionToDetailData(
@@ -246,6 +253,10 @@ function hydratePackageRecord(
     inclusions: p.inclusions,
     itinerary: (Array.isArray(p.itinerary) ? p.itinerary : []) as unknown as ItineraryDay[],
     detailData: commissionedDetail,
+    flashSale:
+      flashSaleRule && isFlashSaleApplicableToPackage(flashSaleRule, p.slug)
+        ? flashSaleRule
+        : null,
     overview: p.overview,
     destination: p.destination,
   };
@@ -320,7 +331,10 @@ export async function getPackages(filters?: {
   const destination = filters?.destination?.trim();
   const q = filters?.q?.trim().toLowerCase();
 
-  const commissionRule = await getCommissionRule();
+  const [commissionRule, flashSaleRule] = await Promise.all([
+    getCommissionRule(),
+    getFlashSaleRule(),
+  ]);
 
   try {
     const rows = await prisma.package.findMany({
@@ -356,7 +370,9 @@ export async function getPackages(filters?: {
       if (dbCount > 0) {
         const todayIso = new Date().toISOString().slice(0, 10);
         const hydrated = rows
-          .map((p) => hydratePackageRecord(p, commissionRule, todayIso))
+          .map((p) =>
+            hydratePackageRecord(p, commissionRule, todayIso, flashSaleRule)
+          )
           .filter(
             (item) =>
               resolvePackageFrontVisibility(
@@ -424,7 +440,10 @@ export async function getPackageBySlug(slugOrExternalId: string): Promise<{
   reviews: ReviewDTO[];
   fromDatabase: boolean;
 }> {
-  const commissionRule = await getCommissionRule();
+  const [commissionRule, flashSaleRule] = await Promise.all([
+    getCommissionRule(),
+    getFlashSaleRule(),
+  ]);
 
   try {
     const pkg = await prisma.package.findFirst({
@@ -445,7 +464,7 @@ export async function getPackageBySlug(slugOrExternalId: string): Promise<{
       const todayIso = new Date().toISOString().slice(0, 10);
       return {
         fromDatabase: true,
-        item: hydratePackageRecord(pkg, commissionRule, todayIso),
+        item: hydratePackageRecord(pkg, commissionRule, todayIso, flashSaleRule),
         reviews: pkg.reviews.map((r) => ({
           id: r.id,
           guestName: r.guestName,

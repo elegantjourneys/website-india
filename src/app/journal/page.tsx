@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { getJournalArticles } from "@/lib/queries";
+import { RichTextContent } from "@/components/RichTextContent";
 
 export const dynamic = "force-dynamic";
 
@@ -53,9 +54,10 @@ export default async function JournalPage() {
                 <p className="mt-3 text-sm font-medium text-slate-700">
                   {article.excerpt}
                 </p>
-                <p className="mt-4 text-sm leading-relaxed text-slate-600">
-                  {article.content}
-                </p>
+                <RichTextContent
+                  content={article.content}
+                  className="mt-4 text-sm leading-relaxed text-slate-600"
+                />
                 <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-4">
                   <div className="text-xs text-slate-500">
                     Written by{" "}

@@ -7,6 +7,13 @@ import {
   resolveStartingOffer,
 } from "@/lib/commission";
 import { getCommissionRule } from "@/lib/commission-server";
+import { applyFlashSaleDiscount } from "@/lib/flash-sale";
+import { getFlashSaleRule } from "@/lib/flash-sale-server";
+import {
+  validateEmailAddress,
+  validateFullName,
+  validatePhoneNumber,
+} from "@/lib/form-validation";
 import { verifyEmailVerifiedToken } from "@/lib/email-otp";
 import {
   buildAdminNotificationEmail,
@@ -20,11 +27,15 @@ import {
 } from "@/lib/package-pricing";
 import type { PackageDetailData } from "@/types/package-detail";
 
-const inquirySchema = z.object({
-  fullName: z.string().trim().min(2, "Please provide your full name."),
-  email: z.string().trim().email("Please enter a valid email address."),
-  phone: z.string().trim().optional().nullable(),
-  packageSlug: z.string().trim().optional().nullable(),
+const inquirySchema = z
+  .object({
+    fullName: z.string().trim().min(2, "Please provide your full name."),
+    email: z.string().trim().email("Please enter a valid email address."),
+    phone: z
+      .string()
+      .trim()
+      .length(10, "Please enter a valid 10-digit phone or WhatsApp number."),
+    packageSlug: z.string().trim().optional().nullable(),
   destinationSlug: z.string().trim().optional().nullable(),
   selectedPlan: z.string().trim().optional().nullable(),
   selectedCity: z.string().trim().optional().nullable(),
@@ -49,6 +60,20 @@ const inquirySchema = z.object({
     .trim()
     .min(10, "Please verify your email address with the OTP before submitting."),
   otpPurpose: z.enum(["hold-seats", "inquire"]).optional(),
+})
+.superRefine((val, ctx) => {
+  const nameErr = validateFullName(val.fullName);
+  if (nameErr) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["fullName"], message: nameErr });
+  }
+  const emailErr = validateEmailAddress(val.email);
+  if (emailErr) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["email"], message: emailErr });
+  }
+  const phoneErr = validatePhoneNumber(val.phone);
+  if (phoneErr) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["phone"], message: phoneErr });
+  }
 });
 
 function generateReferenceCode(): string {
@@ -228,9 +253,10 @@ export async function POST(request: NextRequest) {
 
   const parsed = inquirySchema.safeParse(body);
   if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message;
     return NextResponse.json(
       {
-        error: "Please review the highlighted inquiry fields.",
+        error: firstIssue ?? "Please review the highlighted inquiry fields.",
         issues: parsed.error.flatten().fieldErrors,
       },
       { status: 400 }
@@ -258,7 +284,7 @@ export async function POST(request: NextRequest) {
     let emailBookingSummary: BookingSelectionSnapshot | null = null;
 
     if (data.packageSlug) {
-      const [pkg, commissionRule] = await Promise.all([
+      const [pkg, commissionRule, flashSaleRule] = await Promise.all([
         prisma.package.findFirst({
           where: {
             OR: [{ slug: data.packageSlug }, { externalId: data.packageSlug }],
@@ -268,6 +294,7 @@ export async function POST(request: NextRequest) {
           },
         }),
         getCommissionRule(),
+        getFlashSaleRule(),
       ]);
 
       if (pkg) {
@@ -323,6 +350,8 @@ export async function POST(request: NextRequest) {
           childWobInput: data.travellers?.childWob ?? 0,
           infantsInput: data.travellers?.infants ?? 0,
           selectedAddonCodes: data.selectedAddonCodes ?? [],
+          flashSale: flashSaleRule,
+          packageSlug: pkg.slug,
         });
 
         packageSnapshot = {
@@ -368,11 +397,18 @@ export async function POST(request: NextRequest) {
         emailPkgTitle = pkg.title;
         emailDestName = pkg.destination?.name ?? emailDestName;
         emailPlanName = bookingSummary.planName ?? rawOffer.planName ?? emailPlanName;
+        const flashOffer = applyFlashSaleDiscount(
+          commBreakdown.finalPrice,
+          flashSaleRule,
+          pkg.slug
+        );
         emailPricing = {
           basePricePerGuest: commBreakdown.basePrice,
           commissionAmount: commBreakdown.commissionAmount,
-          finalPricePerGuest: commBreakdown.finalPrice,
-          appliedLabel: commBreakdown.appliedLabel,
+          finalPricePerGuest: flashOffer.discountedPrice,
+          appliedLabel: flashOffer.isApplied
+            ? `${commBreakdown.appliedLabel} + Flash Sale (${flashOffer.discountLabel})`
+            : commBreakdown.appliedLabel,
         };
         emailBookingSummary = bookingSummary;
       }

@@ -4,6 +4,7 @@ import type {
   PickupOptionDetail,
   PlanDetail,
 } from "@/types/package-detail";
+import { applyFlashSaleDiscount, type FlashSaleDTO } from "@/lib/flash-sale";
 
 export const TAX_APPLICABLE_NOTE = "2% TCS and 5% GST applicable.";
 
@@ -57,6 +58,9 @@ export interface BookingSelectionSnapshot {
   addonsPerPerson: number;
   totalAddonsCost: number;
   totalPackageCost: number;
+  originalTotalPackageCost?: number;
+  flashSaleDiscountPerGuest?: number;
+  flashSaleDiscountLabel?: string | null;
   taxNote: string;
 }
 
@@ -191,6 +195,8 @@ export function calculateBookingQuote({
   childWobInput,
   infantsInput,
   selectedAddonCodes = [],
+  flashSale = null,
+  packageSlug = null,
 }: {
   detail: PackageDetailData | null;
   fallbackPricePerGuest: number;
@@ -205,6 +211,8 @@ export function calculateBookingQuote({
   childWobInput?: number | null;
   infantsInput?: number | null;
   selectedAddonCodes?: string[];
+  flashSale?: FlashSaleDTO | null;
+  packageSlug?: string | null;
 }): BookingSelectionSnapshot {
   const safeDetail: PackageDetailData = detail ?? {
     plans: [],
@@ -294,10 +302,29 @@ export function calculateBookingQuote({
     return Math.max(paxType === "infant" ? 0 : 1000, Math.round(base + delta));
   };
 
-  const perAdultPrice = computePax("adult_2");
-  const childWbUnit = computePax("child_wb");
-  const childWobUnit = computePax("child_wob");
+  const originalAdultPrice = computePax("adult_2");
+  const originalChildWbUnit = computePax("child_wb");
+  const originalChildWobUnit = computePax("child_wob");
   const infantUnit = computePax("infant");
+
+  const adultFlash = applyFlashSaleDiscount(originalAdultPrice, flashSale, packageSlug);
+  const perAdultPrice = adultFlash.discountedPrice;
+  const childWbUnit = applyFlashSaleDiscount(
+    originalChildWbUnit,
+    flashSale,
+    packageSlug
+  ).discountedPrice;
+  const childWobUnit = applyFlashSaleDiscount(
+    originalChildWobUnit,
+    flashSale,
+    packageSlug
+  ).discountedPrice;
+  const flashSaleDiscountPerGuest = adultFlash.isApplied
+    ? adultFlash.discountAmount
+    : 0;
+  const flashSaleDiscountLabel = adultFlash.isApplied
+    ? adultFlash.discountLabel
+    : null;
 
   const cityOptions = buildCityDepartureOptions(
     safeDetail.pickupOptions ?? [],
@@ -360,6 +387,14 @@ export function calculateBookingQuote({
   );
   const totalAddonsCost = addonsPerPerson * payingGuests;
 
+  const originalTotalPackageCost =
+    adults * (originalAdultPrice + flightAddOnPerPax) +
+    childWb * (originalChildWbUnit + flightAddOnPerPax) +
+    childWob * (originalChildWobUnit + flightAddOnPerPax) +
+    infants * infantUnit +
+    totalAddonsCost +
+    totalCabCost;
+
   const totalPackageCost =
     adults * (perAdultPrice + flightAddOnPerPax) +
     childWb * (childWbUnit + flightAddOnPerPax) +
@@ -397,6 +432,9 @@ export function calculateBookingQuote({
     addonsPerPerson,
     totalAddonsCost,
     totalPackageCost,
+    originalTotalPackageCost,
+    flashSaleDiscountPerGuest,
+    flashSaleDiscountLabel,
     taxNote: TAX_APPLICABLE_NOTE,
   };
 }

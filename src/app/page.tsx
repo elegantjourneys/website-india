@@ -15,6 +15,7 @@ import {
   getJournalArticles,
   getPackages,
 } from "@/lib/queries";
+import { getFlashSaleRule } from "@/lib/flash-sale-server";
 import { AffiliationsSection } from "@/components/AffiliationsSection";
 import { GuestChroniclesSlider } from "@/components/GuestChroniclesSlider";
 import { TripFinderWorkbench } from "@/components/TripFinderWorkbench";
@@ -98,14 +99,14 @@ export default async function HomePage({
   }>;
 }) {
   const resolvedParams = searchParams ? await searchParams : {};
-  const [destResult, pkgResult, reviewResult, journalResult] = await Promise.all(
-    [
+  const [destResult, pkgResult, reviewResult, journalResult, flashSale] =
+    await Promise.all([
       getDestinations(),
       getPackages(),
       getFeaturedReviews(),
       getJournalArticles(),
-    ]
-  );
+      getFlashSaleRule(),
+    ]);
 
   const destinations = destResult.items;
   const packages = pkgResult.items;
@@ -133,6 +134,7 @@ export default async function HomePage({
         key={`${initialDestSlug}|${initialCity}`}
         destinations={destinations}
         packages={packages}
+        flashSale={flashSale}
         initialDestSlug={initialDestSlug}
         initialCity={initialCity}
       />

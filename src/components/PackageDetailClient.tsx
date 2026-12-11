@@ -2,7 +2,9 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+const emptySubscribe = () => () => {};
 import {
   ArrowLeft,
   Building2,
@@ -25,9 +27,15 @@ import {
   Star,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import type { PackageDTO, ReviewDTO } from "@/lib/queries";
 import { resolveStartingOffer } from "@/lib/commission";
+import {
+  applyFlashSaleDiscount,
+  evaluateFlashSaleStatus,
+  formatCountdownParts,
+} from "@/lib/flash-sale";
 import {
   buildCityDepartureOptions,
   getCabUnitPrice,
@@ -377,6 +385,36 @@ export function PackageDetailClient({
   const popularPrice = popularPlan ? computePlanAdultPrice(popularPlan) : null;
 
   const perAdultPrice = computePlanAdultPrice(activePlan);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!pkg.flashSale) return;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [pkg.flashSale]);
+
+  const flashEval = pkg.flashSale
+    ? evaluateFlashSaleStatus(pkg.flashSale, nowMs)
+    : null;
+  const activeFlashRule = flashEval?.isActiveNow ? pkg.flashSale : null;
+  const flashAdultRes = applyFlashSaleDiscount(
+    perAdultPrice,
+    activeFlashRule,
+    pkg.slug,
+    nowMs
+  );
+  const discountedAdultPrice = flashAdultRes.discountedPrice;
+  const hasActiveFlash = flashAdultRes.isApplied;
+  const flashCountdownMs =
+    flashEval?.activeEndsAtMs && flashEval.activeEndsAtMs > nowMs
+      ? flashEval.activeEndsAtMs - nowMs
+      : 0;
+
   const flightAddOn =
     effectiveTransferMode === "flight"
       ? resolveFlightAddOn(selectedCity?.pickup ?? null, activeDateObj?.date)
@@ -396,18 +434,41 @@ export function PackageDetailClient({
   const childWobUnit = computePlanPaxPrice(activePlan, "child_wob");
   const infantUnit = computePlanPaxPrice(activePlan, "infant");
 
+  const discountedChildWbUnit = applyFlashSaleDiscount(
+    childWbUnit,
+    activeFlashRule,
+    pkg.slug,
+    nowMs
+  ).discountedPrice;
+  const discountedChildWobUnit = applyFlashSaleDiscount(
+    childWobUnit,
+    activeFlashRule,
+    pkg.slug,
+    nowMs
+  ).discountedPrice;
+
   const paidAddons = (detail.addons ?? []).filter((a) => a.pricePerPerson > 0);
   const addonsPerPerson = paidAddons
     .filter((a) => selectedAddons.includes(a.code))
     .reduce((sum, a) => sum + a.pricePerPerson, 0);
 
-  const totalPackageCost =
+  const originalTotalPackageCost =
     adults * (perAdultPrice + flightAddOn) +
     childWb * (childWbUnit + flightAddOn) +
     childWob * (childWobUnit + flightAddOn) +
     infants * infantUnit +
     payingGuests * addonsPerPerson +
     totalCabCost;
+
+  const totalPackageCost =
+    adults * (discountedAdultPrice + flightAddOn) +
+    childWb * (discountedChildWbUnit + flightAddOn) +
+    childWob * (discountedChildWobUnit + flightAddOn) +
+    infants * infantUnit +
+    payingGuests * addonsPerPerson +
+    totalCabCost;
+
+  const flashTotalSavings = Math.max(0, originalTotalPackageCost - totalPackageCost);
 
   const onwardFlights = selectFlightDirection(
     detail.flightSegments,
@@ -711,10 +772,41 @@ export function PackageDetailClient({
                             ? `Selected Departure · ${formatDateLabel(activeDateObj.date)}`
                             : "All-Inclusive Departure"}
                         </span>
-                        <div className="mt-1 flex items-baseline gap-2">
-                          <span className="font-editorial text-3xl font-semibold text-[#1E3250] tabular-nums">
-                            {formatInr(perAdultPrice + flightAddOn)}
+                        {hasActiveFlash && pkg.flashSale && flashEval && (
+                          <div className="mb-1.5 inline-flex flex-wrap items-center gap-1.5 rounded-full bg-gradient-to-r from-[#D92B4B] via-[#C85B32] to-[#B08434] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white shadow-xs">
+                            <Zap className="h-3 w-3 animate-pulse fill-amber-200 text-amber-200" />
+                            <span>{pkg.flashSale.badgeText || "Flash Sale"}</span>
+                            <span>·</span>
+                            <span>{flashAdultRes.discountLabel}</span>
+                            {mounted && flashCountdownMs > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="tabular-nums text-amber-100" suppressHydrationWarning>
+                                  Ends in{" "}
+                                  {(() => {
+                                    const p = formatCountdownParts(flashCountdownMs);
+                                    return p.days > 0
+                                      ? `${p.days}d ${p.hours}:${p.minutes}:${p.seconds}`
+                                      : `${p.hours}:${p.minutes}:${p.seconds}`;
+                                  })()}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        )}
+                        <div className="mt-1 flex flex-wrap items-baseline gap-2">
+                          <span
+                            className={`font-editorial text-3xl font-semibold tabular-nums ${
+                              hasActiveFlash ? "text-[#C82342]" : "text-[#1E3250]"
+                            }`}
+                          >
+                            {formatInr(discountedAdultPrice + flightAddOn)}
                           </span>
+                          {hasActiveFlash && (
+                            <span className="text-sm font-medium text-slate-400 line-through tabular-nums">
+                              {formatInr(perAdultPrice + flightAddOn)}
+                            </span>
+                          )}
                           <span className="text-xs font-medium text-slate-500">
                             per adult · Taxes &amp; flights included
                           </span>
@@ -813,11 +905,6 @@ export function PackageDetailClient({
                           <Sparkles className="h-3 w-3 text-[#E2B96F]" />
                           {pkg.groupType || pkg.planTier || "Curated Departure"}
                         </span>
-                        {pkg.emiAvailable && (
-                          <span className="rounded-full bg-white/92 px-3 py-1 text-[11px] font-semibold text-[#1E3250] shadow-xs backdrop-blur-sm">
-                            EMI Available
-                          </span>
-                        )}
                       </div>
 
                       <div className="absolute right-4 bottom-3.5 left-4 flex items-end justify-between gap-3 text-white">
@@ -944,8 +1031,17 @@ export function PackageDetailClient({
                         {activePlan.name}
                       </span>
                       <span className="text-slate-300">·</span>
-                      <span className="font-bold text-[#8F6327] tabular-nums">
-                        {formatInr(perAdultPrice)}
+                      {hasActiveFlash && (
+                        <span className="text-slate-400 line-through tabular-nums">
+                          {formatInr(perAdultPrice)}
+                        </span>
+                      )}
+                      <span
+                        className={`font-bold tabular-nums ${
+                          hasActiveFlash ? "text-[#C82342]" : "text-[#8F6327]"
+                        }`}
+                      >
+                        {formatInr(discountedAdultPrice)}
                       </span>
                     </div>
                   )}
@@ -966,6 +1062,12 @@ export function PackageDetailClient({
                   {plans.map((plan) => {
                     const isSelected = plan.code === activePlan?.code;
                     const planPrice = computePlanAdultPrice(plan);
+                    const planFlash = applyFlashSaleDiscount(
+                      planPrice,
+                      activeFlashRule,
+                      pkg.slug,
+                      nowMs
+                    );
                     const diffVsPopular =
                       popularPrice !== null ? planPrice - popularPrice : 0;
                     const badgeLabel =
@@ -1035,12 +1137,27 @@ export function PackageDetailClient({
 
                           {/* Price + Delta Pill */}
                           <div className="mt-2 flex flex-wrap items-baseline gap-1.5">
-                            <span className="text-2xl font-bold tracking-tight text-[#1E3250] tabular-nums">
-                              {formatInr(planPrice)}
+                            <span
+                              className={`text-2xl font-bold tracking-tight tabular-nums ${
+                                planFlash.isApplied ? "text-[#C82342]" : "text-[#1E3250]"
+                              }`}
+                            >
+                              {formatInr(planFlash.discountedPrice)}
                             </span>
+                            {planFlash.isApplied && (
+                              <span className="text-xs font-medium text-slate-400 line-through tabular-nums">
+                                {formatInr(planFlash.originalPrice)}
+                              </span>
+                            )}
                             <span className="text-xs font-medium text-slate-500">
                               / adult
                             </span>
+                            {planFlash.isApplied && (
+                              <span className="ml-auto inline-flex items-center gap-0.5 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-bold text-rose-700 ring-1 ring-rose-200">
+                                <Zap className="h-2.5 w-2.5 fill-rose-600 text-rose-600" />
+                                {planFlash.discountLabel}
+                              </span>
+                            )}
                           </div>
 
                           <div className="mt-1.5 min-h-[22px]">
@@ -1151,8 +1268,27 @@ export function PackageDetailClient({
                             <span className="text-xs font-semibold text-[#1E3250]">
                               {p.name}
                             </span>
-                            <span className="mt-0.5 text-[11px] font-bold text-[#8F6327] tabular-nums">
-                              {formatInr(computePlanAdultPrice(p))}
+                            <span className="mt-0.5 flex items-center gap-1 text-[11px] font-bold text-[#8F6327] tabular-nums">
+                              {(() => {
+                                const cf = applyFlashSaleDiscount(
+                                  computePlanAdultPrice(p),
+                                  activeFlashRule,
+                                  pkg.slug,
+                                  nowMs
+                                );
+                                return cf.isApplied ? (
+                                  <>
+                                    <span className="text-[#C82342]">
+                                      {formatInr(cf.discountedPrice)}
+                                    </span>
+                                    <span className="font-normal text-slate-400 line-through">
+                                      {formatInr(cf.originalPrice)}
+                                    </span>
+                                  </>
+                                ) : (
+                                  formatInr(cf.discountedPrice)
+                                );
+                              })()}
                             </span>
                           </button>
                         );
@@ -1738,7 +1874,7 @@ export function PackageDetailClient({
             )}
 
             {/* Sightseeing */}
-            {activeSightseeing.length > 0 && (
+            {activeSightseeing.length > 0 ? (
               <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
                 <h2 className="font-editorial text-2xl font-semibold text-[#1E3250]">
                   Sightseeing &amp; Experiences
@@ -1759,7 +1895,39 @@ export function PackageDetailClient({
                   })}
                 </div>
               </section>
-            )}
+            ) : planExcludesSightseeing ? (
+              <section className="rounded-2xl border border-amber-200/80 bg-[#FFFDF8] p-6 shadow-xs">
+                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                  <div>
+                    <h2 className="font-editorial text-2xl font-semibold text-[#1E3250]">
+                      Sightseeing &amp; Experiences
+                    </h2>
+                    <p className="mt-1 text-xs text-slate-600 sm:text-sm">
+                      Sightseeing &amp; guided tours are{" "}
+                      <span className="font-semibold text-amber-800">
+                        not included
+                      </span>{" "}
+                      in <span className="font-semibold">{activePlan?.name || "this plan"}</span>{" "}
+                      (Flights &amp; Hotels only).
+                    </p>
+                  </div>
+                  {(() => {
+                    const upgradePlan = plans.find((p) => p.sightseeing.length > 0);
+                    if (!upgradePlan) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPlanCode(upgradePlan.code)}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#1E3250] px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-[#15243B]"
+                      >
+                        <Sparkles className="h-3.5 w-3.5 text-[#E2B96F]" />
+                        Switch to {upgradePlan.name} ({upgradePlan.sightseeing.length} tours)
+                      </button>
+                    );
+                  })()}
+                </div>
+              </section>
+            ) : null}
 
             {/* Market Price Comparison section hidden for now */}
 
@@ -2323,7 +2491,30 @@ export function PackageDetailClient({
                               isPicked ? "text-emerald-900" : "text-[#1E3250]"
                             }`}
                           >
-                            {isSoldOut ? "Sold Out" : formatInr(shownPrice)}
+                            {isSoldOut ? (
+                              "Sold Out"
+                            ) : (
+                              (() => {
+                                const df = applyFlashSaleDiscount(
+                                  shownPrice,
+                                  activeFlashRule,
+                                  pkg.slug,
+                                  nowMs
+                                );
+                                return df.isApplied ? (
+                                  <span className="inline-flex items-baseline gap-1.5">
+                                    <span className="text-[#C82342]">
+                                      {formatInr(df.discountedPrice)}
+                                    </span>
+                                    <span className="text-[11px] font-normal text-slate-400 line-through">
+                                      {formatInr(df.originalPrice)}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  formatInr(df.discountedPrice)
+                                );
+                              })()
+                            )}
                           </span>
                         </button>
                       );
@@ -2506,7 +2697,18 @@ export function PackageDetailClient({
 
               {/* Live Total & CTAs */}
               <div className="rounded-2xl border border-[#E7DEC9] bg-[#FAF6EE] p-4">
-                <div className="flex items-baseline justify-between">
+                {hasActiveFlash && (
+                  <div className="mb-2 flex items-center justify-between rounded-lg bg-gradient-to-r from-rose-50 to-amber-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-200/80">
+                    <span className="inline-flex items-center gap-1">
+                      <Zap className="h-3 w-3 animate-pulse fill-rose-600 text-rose-600" />
+                      Flash Sale Applied ({flashAdultRes.discountLabel})
+                    </span>
+                    <span className="font-bold tabular-nums text-emerald-700">
+                      Save {formatInr(flashTotalSavings)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-baseline justify-between gap-2">
                   <span className="text-xs font-medium text-slate-600">
                     {activePlan ? `${activePlan.name} · ` : ""}
                     {adults} {adults === 1 ? "Adult" : "Adults"}
@@ -2515,12 +2717,23 @@ export function PackageDetailClient({
                       : ""}
                     {infants > 0 ? ` + ${infants} Infant` : ""}
                   </span>
-                  <span className="font-editorial text-3xl font-semibold text-[#1E3250] tabular-nums">
-                    {formatInr(totalPackageCost)}
-                  </span>
+                  <div className="flex items-baseline gap-2">
+                    {hasActiveFlash && (
+                      <span className="text-sm font-medium text-slate-400 line-through tabular-nums">
+                        {formatInr(originalTotalPackageCost)}
+                      </span>
+                    )}
+                    <span
+                      className={`font-editorial text-3xl font-semibold tabular-nums ${
+                        hasActiveFlash ? "text-[#C82342]" : "text-[#1E3250]"
+                      }`}
+                    >
+                      {formatInr(totalPackageCost)}
+                    </span>
+                  </div>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-500">
-                  {formatInr(perAdultPrice + flightAddOn)} per adult ·{" "}
+                  {formatInr(discountedAdultPrice + flightAddOn)} per adult ·{" "}
                   <strong className="font-bold text-slate-800">
                     Flights included
                   </strong>
@@ -2550,7 +2763,7 @@ export function PackageDetailClient({
                 </p>
                 <p className="flex items-center gap-2">
                   <ShieldCheck className="h-4 w-4 shrink-0 text-[#B4833E]" />
-                  No last-minute price hikes · Flexible EMI available
+                  No last-minute price hikes · Transparent pricing
                 </p>
               </div>
             </div>

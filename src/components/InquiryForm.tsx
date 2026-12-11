@@ -14,6 +14,11 @@ import {
 } from "lucide-react";
 import { EmailOtpField } from "@/components/EmailOtpField";
 import {
+  validateEmailAddress,
+  validateFullName,
+  validatePhoneNumber,
+} from "@/lib/form-validation";
+import {
   calculateBookingQuote,
   formatTravellerSummaryLine,
   TAX_APPLICABLE_NOTE,
@@ -34,6 +39,8 @@ interface InquiryFormProps {
   initialInfants?: number;
   initialAddons?: string[];
   initialTransfer?: string;
+  initialDurationDays?: number;
+  initialNotes?: string;
 }
 
 interface LookupResult {
@@ -79,6 +86,8 @@ export function InquiryForm({
   initialInfants,
   initialAddons = [],
   initialTransfer,
+  initialDurationDays,
+  initialNotes = "",
 }: InquiryFormProps) {
   const initialPkgObj =
     packages.find(
@@ -90,6 +99,11 @@ export function InquiryForm({
   const [email, setEmail] = useState("");
   const [otpVerifiedToken, setOtpVerifiedToken] = useState<string | null>(null);
   const [phone, setPhone] = useState("");
+  const [touched, setTouched] = useState<{
+    fullName?: boolean;
+    phone?: boolean;
+    email?: boolean;
+  }>({});
   const [packageSlug, setPackageSlug] = useState(initialPackageSlug);
   const [destinationSlug, setDestinationSlug] = useState(initialDestinationSlug);
   const [selectedPlanCode, setSelectedPlanCode] = useState(initialPlan ?? "");
@@ -103,7 +117,11 @@ export function InquiryForm({
     }
   }, []);
   const [durationDays, setDurationDays] = useState(
-    initialPkgObj ? String(initialPkgObj.durationDays) : "9"
+    initialDurationDays && initialDurationDays > 0
+      ? String(initialDurationDays)
+      : initialPkgObj
+      ? String(initialPkgObj.durationDays)
+      : "9"
   );
   const [adults, setAdults] = useState<number>(
     initialAdults != null && initialAdults > 0 ? initialAdults : initMinPax
@@ -121,7 +139,7 @@ export function InquiryForm({
   );
   const [budgetTier, setBudgetTier] = useState(BUDGET_TIERS[1]);
   const [travelStyle, setTravelStyle] = useState(TRAVEL_STYLES[0]);
-  const [notes, setNotes] = useState("");
+  const [notes, setNotes] = useState(initialNotes);
 
   const activePkg =
     packages.find((p) => p.slug === packageSlug || p.externalId === packageSlug) ??
@@ -150,6 +168,8 @@ export function InquiryForm({
         childWobInput: isSoloPackage ? 0 : childWob,
         infantsInput: isSoloPackage ? 0 : infants,
         selectedAddonCodes: selectedAddons,
+        flashSale: activePkg.flashSale ?? null,
+        packageSlug: activePkg.slug,
       })
     : null;
 
@@ -173,9 +193,32 @@ export function InquiryForm({
   const [lookupError, setLookupError] = useState("");
   const [lookupData, setLookupData] = useState<LookupResult | null>(null);
 
+  const nameError = touched.fullName ? validateFullName(fullName) : null;
+  const phoneError = touched.phone ? validatePhoneNumber(phone) : null;
+  const emailError = touched.email ? validateEmailAddress(email) : null;
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitError("");
+    setTouched({ fullName: true, phone: true, email: true });
+
+    const nameErr = validateFullName(fullName);
+    if (nameErr) {
+      setSubmitError(nameErr);
+      return;
+    }
+
+    const phoneErr = validatePhoneNumber(phone);
+    if (phoneErr) {
+      setSubmitError(phoneErr);
+      return;
+    }
+
+    const emailErr = validateEmailAddress(email);
+    if (emailErr) {
+      setSubmitError(emailErr);
+      return;
+    }
 
     if (!otpVerifiedToken) {
       setSubmitError(
@@ -196,7 +239,7 @@ export function InquiryForm({
         body: JSON.stringify({
           fullName,
           email,
-          phone: phone || null,
+          phone: phone.trim(),
           packageSlug: packageSlug || null,
           destinationSlug: destinationSlug || null,
           selectedPlan: quote?.planCode ?? (selectedPlanCode || null),
@@ -331,30 +374,65 @@ export function InquiryForm({
                   <input
                     type="text"
                     required
+                    minLength={2}
+                    maxLength={80}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
+                    onBlur={() =>
+                      setTouched((prev) => ({ ...prev, fullName: true }))
+                    }
                     placeholder="e.g. Aarav Sharma"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
+                    className={`w-full rounded-xl border bg-white px-4 py-3 text-sm text-[#0B1B34] focus:outline-none ${
+                      nameError
+                        ? "border-rose-400 focus:border-rose-500"
+                        : "border-slate-300 focus:border-[#C5A059]"
+                    }`}
                   />
+                  {nameError && (
+                    <p className="mt-1 text-[11px] font-medium text-rose-600">
+                      {nameError}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-semibold tracking-wider text-slate-700 uppercase">
-                    Phone / WhatsApp (Optional)
+                    Phone / WhatsApp *
                   </label>
                   <input
                     type="tel"
+                    inputMode="numeric"
+                    required
+                    minLength={10}
+                    maxLength={10}
                     value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="+91 98765 43210"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm text-[#0B1B34] focus:border-[#C5A059] focus:outline-none"
+                    onChange={(e) => setPhone(e.target.value.replace(/\D/g, ""))}
+                    onBlur={() =>
+                      setTouched((prev) => ({ ...prev, phone: true }))
+                    }
+                    placeholder="9876543210"
+                    className={`w-full rounded-xl border bg-white px-4 py-3 text-sm text-[#0B1B34] focus:outline-none ${
+                      phoneError
+                        ? "border-rose-400 focus:border-rose-500"
+                        : "border-slate-300 focus:border-[#C5A059]"
+                    }`}
                   />
+                  {phoneError && (
+                    <p className="mt-1 text-[11px] font-medium text-rose-600">
+                      {phoneError}
+                    </p>
+                  )}
                 </div>
               </div>
 
               <EmailOtpField
                 id="inquire-email"
                 email={email}
-                onEmailChange={setEmail}
+                onEmailChange={(val) => {
+                  setEmail(val);
+                  if (touched.email) {
+                    setTouched((prev) => ({ ...prev, email: true }));
+                  }
+                }}
                 fullName={fullName}
                 purpose="inquire"
                 verifiedToken={otpVerifiedToken}
@@ -362,6 +440,11 @@ export function InquiryForm({
                 variant="concierge"
                 helperText="We verify your email via OTP and send your concierge dossier confirmation here."
               />
+              {emailError && (
+                <p className="-mt-3 text-[11px] font-medium text-rose-600">
+                  {emailError}
+                </p>
+              )}
 
               <div>
                 <label
